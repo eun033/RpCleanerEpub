@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽🐡🪨 Wish RP Core HAP-gpt
 // @namespace    local.rp.context.manager.hap.gpt
-// @version      0.2.18
+// @version      0.2.19
 // @updateURL    https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @downloadURL  https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @description  HAP 0.0.9에 로컬 ChatGPT 구독 연결을 병렬 추가한 별도 userscript
@@ -262,7 +262,7 @@
   // extract request 112~130 s at 250~267 output tokens/s, the time set by the output tokens (max_tokens, reasoning included).
   // 600 s holds the setting's 65536-token ceiling at half that speed. Only this request uses it (callAiProvider).
   const AI_DEEPSEEK_THINKING_TIMEOUT_MS = 600000;
-  const HAP_GPT_CLIENT_VERSION = '0.2.18';
+  const HAP_GPT_CLIENT_VERSION = '0.2.19';
   // HAP-gpt local bridge client. OAuth tokens never enter this userscript.
   class WishChatGptSubscriptionClient {
     constructor({ connection, storageKey = 'wish-chatgpt-subscription-pending-v1', getValue = GM_getValue, setValue = GM_setValue, request = GM_xmlhttpRequest, lock = globalThis.navigator?.locks, statusRetryDelays = [250,750,1500,3000] } = {}) {
@@ -12028,20 +12028,43 @@ function remapLogSelectionKeysByMatch(room,oldBlocks,newBlocks){
     }
   }
 
-  async function patchMessage(chatId, messageId, nextText, expectedCurrentText=null) {
+  function startSendMessageRead(chatId, messageId, options={}) {
+    return fetchMessage(chatId,messageId,{...options,skipFullScan:true}).then(
+      message=>({message,at:Date.now()}),
+      error=>({error}),
+    );
+  }
+
+  async function readSendMessage(chatId, messageId, probe, listed, options={}) {
+    if(probe&&String(messageIdOf(listed)||'')===String(messageId)){
+      const {message,at,error}=await probe;
+      if(error)throw error;
+      // Require fresh, matching server reads. Disagreement falls back to a
+      // new single-message read, including its original recovery path.
+      if(message&&String(messageIdOf(message))===String(messageId)&&messageRoleOf(message)==='assistant'&&
+          Date.now()-at<=1000&&messageTextOf(message)===messageTextOf(listed))return message;
+    }
+    return fetchMessage(chatId,messageId,options);
+  }
+
+  async function patchMessage(chatId, messageId, nextText, expectedCurrentText=null, sendControl=null) {
     await assertActiveRoomLease(chatId);
+    let preflightRead=null,listed=null;
     if(stripOurContextBlock(nextText).found){
+      if(sendControl)preflightRead=startSendMessageRead(chatId,messageId,expectedCurrentText!==null?{anyText:true}:{});
       const head=await fetchRecentMessages(chatId,12);let frame=stableFrame(head),first=firstTurnCarrier(frame),firstTurn=!!first&&String(messageIdOf(first))===String(messageId);
       // XSEND-02: a carrier past the 12 newest (many reroll versions after it) is read in the 50 the carrier was chosen from. A room of
       // fewer than 12 messages, the first turn, a listed carrier or the latest answer (refused below either way) make no second read.
       if(!firstTurn&&head.length>=12&&String(messageIdOf(frame.latest))!==String(messageId)&&!frame.stable.some(m=>String(messageIdOf(m))===String(messageId))){frame=stableFrame(await fetchRecentMessages(chatId,50));first=firstTurnCarrier(frame);firstTurn=!!first&&String(messageIdOf(first))===String(messageId);}
       if(generationPending(chatId)||(!firstTurn&&String(messageIdOf(frame.latest))===String(messageId)))throw new Error('최신 AI 또는 생성 중인 대화에는 주입할 수 없습니다.');
       if(!firstTurn&&!frame.stable.some(m=>String(messageIdOf(m))===String(messageId)))throw new Error('주입 대상이 현재 확정 대화에 없습니다.');
+      if(preflightRead)listed=firstTurn?first:frame.stable.find(m=>String(messageIdOf(m))===String(messageId));
     }
     let before=null;
     if(expectedCurrentText!==null||stripOurContextBlock(nextText).found){
       // A write that names the exact current text compares bytes below, so its read accepts any text (as the restore read does).
-      const current=await fetchMessage(chatId,messageId,expectedCurrentText!==null?{anyText:true}:{});if(!current)throw new Error('수정 대상 메시지가 사라졌습니다.');
+      const current=await readSendMessage(chatId,messageId,preflightRead,listed,expectedCurrentText!==null?{anyText:true}:{});
+      if(!current)throw new Error('수정 대상 메시지가 사라졌습니다.');
       const raw=before=messageTextOf(current);
       if(expectedCurrentText!==null?raw!==expectedCurrentText:normalizeLineBreaks(messageOwnText(raw)).trimEnd()!==normalizeLineBreaks(messageOwnText(nextText)).trimEnd())throw new Error('주입 준비 중 AI 원문이 바뀌었습니다. 최신 원문으로 다시 확인해 주세요.');
     }
@@ -12056,6 +12079,8 @@ function remapLogSelectionKeysByMatch(room,oldBlocks,newBlocks){
     let unanswered=true;
     for (const [i,[label,url]] of candidates.entries()) {
       if(left()<=0){errors.push('전체 PATCH 복구 제한 시간 30초 초과');break;}
+      sendControl?.assertActive?.();
+      if(sendControl&&generationPending(chatId))throw Error('생성 중인 대화에는 주입할 수 없습니다.');
       try {
         // 일부 endpoint는 2xx를 반환하고도 실제 메시지를 바꾸지 않는다. GET으로 직접 확인한
         // 경우에만 성공으로 끝내며, 미반영이면 다음 호환 endpoint를 시도한다.
@@ -18438,6 +18463,8 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       const recovery=await recoverGenerationGate(apiChatIdOf(room));
       if(recovery.pending)return {active:activePendingItems(p).length,deferred:true};
     }
+    const probeId=reason==='before-send'&&!knownFrame&&p.verified&&!p.previousCarrierCleanup?.messageId?p.messageId:'';
+    const sendRead=probeId?startSendMessageRead(apiChatIdOf(room),probeId):null;
     let frame=knownFrame||stableFrame(await fetchRecentMessages(apiChatIdOf(room),50));
     if(ExternalReplay.changed(apiChatIdOf(room),replayEpoch))return {deferred:true};
     const rid=String(apiChatIdOf(room)),headSignature=JSON.stringify(sourceManifestOf(frame.messages.slice(0,50)));
@@ -18575,7 +18602,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       const beforeSend=reason==='before-send'||reason==='before-reroll';
       let carrierSource=null,checkedRead=null;const recallEpoch=localRestoreEpoch,recallRoute=state.routeEpoch,recallCurrent=state.currentRoom===room;
       if(newId){
-        const checked=await fetchMessage(apiChatIdOf(room),newId);
+        const checked=await readSendMessage(apiChatIdOf(room),newId,newId===probeId?sendRead:null,carrierMessage);
         if(!checked||messageRoleOf(checked)!=='assistant')throw Error('선별 기준 AI 원문을 확인하지 못했습니다.');
         if(room.pending!==p||recallEpoch!==localRestoreEpoch||ExternalReplay.changed(apiChatIdOf(room),replayEpoch)||(recallCurrent&&(state.currentRoom!==room||state.routeEpoch!==recallRoute)))return {deferred:true};
         const originalText=messageOwnText(messageTextOf(checked));
@@ -18663,7 +18690,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     if(raw!==injected){
       savePendingBackup(room.chatId,next);room.pending=next;await saveRoom(room);
       try{
-        patchVerification=await patchMessage(apiChatIdOf(room),newId,injected);
+        patchVerification=await patchMessage(apiChatIdOf(room),newId,injected,null,reason==='before-send'?control:null);
       }catch(error){
         // RP 메모: a server refusal (500, 413, the UTF-8 refit) of a write that carried them is an overflow — they leave first: the same
         // items without them go again at this write's own limits, with no notice, and the room keeps the text without them until the
@@ -25390,7 +25417,7 @@ WUIAutoSave.install();
 (function () {
   'use strict';
 
-  const PATCH_VERSION = '0.2.18-hap-gpt';
+  const PATCH_VERSION = '0.2.19-hap-gpt';
   const SUPPORTED_CORE_MAJOR = 2;
   const VERIFIED_CORE_VERSION = '2.0.5';
   const BACKUP_ENGINE = 'native';
