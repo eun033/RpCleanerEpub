@@ -9,7 +9,7 @@ export const SCOPE='openid profile email offline_access resource.invoke chatgpt.
 const REASONING_EFFORTS=Object.freeze(['low','medium','high','xhigh','max']);
 export function documentedReasoningEfforts(model){
   const slug=String(model||'').toLowerCase();
-  if(/^gpt-6(?:\.1-sol|-astra)(?:-|$)/.test(slug))return [...REASONING_EFFORTS];
+  if(/^gpt-6(?:\.1-sol|\.2-(?:sol|astra)|-astra)(?:-|$)/.test(slug))return [...REASONING_EFFORTS];
   if(/^(?:gpt-6\.1-terra|gpt-6-(?:sol|luna)|gpt-5\.6-(?:sol|terra|luna))(?:-|$)/.test(slug)||slug==='gpt-5.6')return ['none',...REASONING_EFFORTS];
   return [];
 }
@@ -118,8 +118,9 @@ export class SubscriptionAuth {
     check(Array.isArray(data.models),'MODEL_CATALOG','구독 모델 목록을 읽지 못했습니다.',502);
     const allowed=new Set(['none','low','medium','high','xhigh','max']);
     return data.models.filter(m=>m.visibility==='list'&&typeof m.slug==='string').map(m=>{
-      const raw=m.supported_reasoning_efforts??m.reasoning?.efforts??m.reasoning_efforts;
-      const listed=Array.isArray(raw)?raw.map(String).filter(x=>allowed.has(x)):[],efforts=listed.length?listed:documentedReasoningEfforts(m.slug);
+      const listed=[m.supported_reasoning_efforts,m.reasoning?.efforts,m.reasoning_efforts]
+        .map(raw=>Array.isArray(raw)?[...new Set(raw.map(x=>typeof x==='string'?x:x?.effort).filter(x=>allowed.has(x)))]:[])
+        .find(efforts=>efforts.length),efforts=listed||documentedReasoningEfforts(m.slug);
       const defaultEffort=String(m.default_reasoning_effort??m.reasoning?.default_effort??(efforts.includes('medium')?'medium':''));
       return {slug:m.slug,name:m.display_name||m.slug,efforts,...(efforts.includes(defaultEffort)?{default_effort:defaultEffort}:{})};
     });
