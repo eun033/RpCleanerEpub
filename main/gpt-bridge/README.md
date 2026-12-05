@@ -1,18 +1,20 @@
-# GPT 브리지 0.2.37
+# GPT 브리지 0.2.38
+
+0.2.38은 화면 개편 v0.3.3을 포함한다. 서버 탭은 가동 상태와 로컬 호출량을 요약하고, 최근 작업 탭은 구간별 토큰과 작업 목록을 함께 보여 준다. 상태 칩과 버튼을 구분하고, 구독 모델 목록은 요약 타일 안에서 펼친다. 저장된 작업 상세 조회와 업데이트 복구 흐름은 그대로 사용한다.
 
 새 모델의 추론 수준은 공식 모델 목록에서 받아 표시한다. 문자열·객체(`{effort: "high"}`) 형식을 모두 읽으며, 정보가 없는 GPT-6.2 Sol/Astra는 공식 지원 범위인 낮음~최대로 보완한다. 업데이트 후 사용하는 확프의 **모델 목록 새로고침/연결 확인**을 실행하면 이전에 저장한 목록도 갱신된다. 공식 응답이 중간만 명시하면 임의로 확장하지 않으며, 완전히 미확인인 모델의 지원 범위는 추측하지 않는다.
 
 사용량 카드의 **초기화**는 로컬 표시 집계와 호출 보호 횟수를 새로 시작한다. 작업 기록·최근 완료 응답·계정과 ChatGPT 공식 한도는 유지한다. 진행 중에는 초기화할 수 없고 요청 일시정지도 자동으로 풀지 않는다.
 
-서버 관리는 제목 옆 버전·설치 방식·최신 상태와 재시작/업데이트 버튼으로 표시한다. 새 버전이 확인되면 **업데이트 확인**이 **업데이트**로 바뀐다. 완료·오류·연결 안내는 서버 관리 카드 밖에 분리한다. 로컬 호출량과 토큰 집계는 별도 카드이며, 주간 표시는 고정된 이번 주, 실제 호출 보호는 기존 최근 7일 기준을 유지한다. 토큰 합계는 한 줄, 최근 응답의 입력·캐시·출력·추론 분포는 서로 다른 색의 4px 그래프로 표시한다.
+서버 관리는 버전·설치 방식, 계정 연결, 업데이트 상태를 요약한다. 최근 5시간과 이번 주 로컬 호출량은 서버 탭에, 기간별 총·입력·출력 토큰은 최근 작업 탭에 표시한다. 주간 표시는 고정된 이번 주이고 실제 호출 보호는 이동 최근 7일 기준이다. 설정 → 고급 설정의 **화면 테마**는 시스템 설정 / 라이트 / 다크를 즉시 적용한다.
 
 최근 작업에 일시정지 안내가 보이면 **요청 재개**를 눌러 기존 대기 작업을 순서대로 실행한다. 일시정지는 서버를 껐다 켜도 유지되며 모델 조회와는 별개다. 작업 상세와 원본 로그에서는 실제 대기 이유도 확인할 수 있다. 원본 로그는 저장된 작업 정보와 현재 진단이며 실행 전에는 AI 응답·토큰 정보가 없다.
 
-최근 작업에서 행을 펼친 뒤 **강제 종료**를 누르면 해당 대기·진행·한도 대기 작업을 중단한다. 종료 기록과 부분 응답은 남고 자동 재요청하지 않는다. 이미 사용된 사용량은 반환되지 않을 수 있다.
+최근 작업에서 대기·진행·한도 대기 행의 **강제 종료**를 누르면 해당 대기·진행·한도 대기 작업을 중단한다. 종료 기록과 부분 응답은 남고 자동 재요청하지 않는다. 이미 사용된 사용량은 반환되지 않을 수 있다.
 
 기기 내부의 `127.0.0.1`에서만 실행되는 Node.js 표준 라이브러리 기반 브리지다. Android Termux, Windows Git 실행용 PowerShell 감독기와 iOS iSH 설치기를 제공한다. 공식 Sign in with ChatGPT 인증과 `/v1/responses` 스트림 처리를 맡는다. HAP-gpt userscript에는 OAuth 토큰을 전달하지 않는다.
 
-개발 작업은 [CODEX_HANDOFF.md](CODEX_HANDOFF.md), 비공개·공개 배포 준비는 [DEPLOYMENT.md](DEPLOYMENT.md)를 먼저 읽는다. 새 공개 ZIP은 HAP-gpt를 포함하지 않는 브리지 단독 묶음으로 준비한다.
+공개 배포본의 [Windows·iOS·Android 설치 안내](https://github.com/eun033/RpCleanerEpub/blob/main/main/gpt-bridge/첫설치.md)를 참고한다. Git 설치는 공개 저장소의 main 브랜치를 사용하고 ZIP 설치는 [고정 ZIP](https://raw.githubusercontent.com/eun033/RpCleanerEpub/main/main/gpt-bridge/GPT_Bridge.zip)을 사용한다.
 
 ## 처음 설치
 
@@ -21,8 +23,8 @@ Termux에서 다음을 실행한다.
 ```bash
 pkg update
 pkg install git nodejs-lts
-git clone --branch wish-core-patch https://github.com/eun033/gpt-codex-work.git
-cd gpt-codex-work/gpt-brige-crack/bridge-main
+git clone --branch main https://github.com/eun033/RpCleanerEpub.git
+cd RpCleanerEpub/main/gpt-bridge
 bash install-termux.sh
 ```
 
@@ -44,7 +46,7 @@ sh install-ish.sh
 
 설치기는 기존 저장소 설정을 `/root/repositories.gpt-bridge.bak`에 보관하고 Alpine 3.22로 갱신한 뒤 Node.js 22, 컴파일 도구, ZIP·Git 도구를 설치한다. 이어 iSH에서 Node.js가 호출하는 미지원 syscall을 안전하게 처리하는 로컬 shim을 빌드한다. iSH에서 필요한 `node-fetch` 2.7.0과 세 의존성만 고정된 SHA-256으로 확인해 설치하며 Android·Windows 실행에는 추가하지 않는다.
 
-이후 실행은 `sh ~/local-gpt-subscription-bridge/start-ish.sh`를 사용한다. 이 실행법은 감독기를 거치므로 관리 화면의 **↻ 서버**와 **ZIP 업데이트**가 동작한다. 업데이트 중에도 iSH shim과 fetch 호환 계층을 유지한다. iOS가 iSH를 백그라운드에서 중단하면 서버도 멈출 수 있으므로 iSH를 다시 열어 위 명령으로 시작한다.
+이후 실행은 `sh ~/local-gpt-subscription-bridge/start-ish.sh`를 사용한다. 이 실행법은 감독기를 거치므로 관리 화면의 **재시작**과 **업데이트 확인**이 동작한다. 업데이트 중에도 iSH shim과 fetch 호환 계층을 유지한다. iOS가 iSH를 백그라운드에서 중단하면 서버도 멈출 수 있으므로 iSH를 다시 열어 위 명령으로 시작한다.
 
 ## Windows 더블클릭 실행
 
@@ -57,20 +59,20 @@ Node.js 22 이상을 설치한 뒤 브리지 폴더의 **start-windows.bat**를 
 PowerShell에서 직접 실행하는 기존 방법도 유지한다.
 
 ```powershell
-cd "$HOME\gpt-codex-work\gpt-brige-crack\bridge-main"
+cd "$HOME\RpCleanerEpub\main\gpt-bridge"
 powershell -ExecutionPolicy Bypass -File .\start-windows.ps1
 ```
 
-`start-windows.ps1`은 `src/start.mjs` 감독기를 실행한다. 관리 화면의 **↻ 서버**나 Git 업데이트로 서버가 종료 코드 75를 내면 같은 주소·pair·작업 기록으로 다시 실행한다. 실행 중인 `bridge-main` 폴더 자체가 Git 저장소 안에 있으면 설치 방식을 Git으로 자동 인식하며, Windows에서는 `where.exe`로 Git을 찾는다.
+`start-windows.ps1`은 `src/start.mjs` 감독기를 실행한다. 관리 화면의 **재시작**이나 Git 업데이트로 서버가 종료 코드 75를 내면 같은 주소·pair·작업 기록으로 다시 실행한다. 실행 중인 `bridge-main` 폴더 자체가 Git 저장소 안에 있으면 설치 방식을 Git으로 자동 인식하며, Windows에서는 `where.exe`로 Git을 찾는다.
 
 `node src/server.mjs`를 직접 실행해도 서버와 AI 요청은 동작하지만 자동 재시작을 맡을 감독기가 없다. 이 경우 관리 화면은 Git 설치를 감지해도 **재시작 지원 실행 필요**로 표시한다. 서버를 끈 뒤 위 PowerShell 명령으로 다시 실행한다.
 
 ## 최초 로그인과 pair 연결
 
 1. 실행 시 표시되는 `http://127.0.0.1:17446/#pair=…` 주소 전체를 같은 폰의 브라우저에서 연다.
-2. **Continue with ChatGPT**를 눌러 본인 계정과 워크스페이스로 승인한다.
-3. **사용 가능한 모델 확인**을 눌러 계정별 목록을 확인한다.
-4. **확장 프로그램용 연결 주소 복사**를 눌러 HAP-gpt 설정에 붙여 넣는다.
+2. 설정 → ChatGPT 구독에서 **계정 연결**을 눌러 본인 계정으로 승인한다.
+3. **모델 확인**을 눌러 계정별 목록을 확인한다.
+4. **연결 주소 복사**를 눌러 HAP-gpt 설정에 붙여 넣는다.
 
 관리 화면은 시스템 다크·라이트 모드를 따르는 `서버`·`최근 작업`·`설정` 세 탭이다. 헤더는 56×24 로고·이름·서버 상태 한 줄이며 버전과 업데이트 유무는 서버 관리 카드에 따로 표시한다. 상태는 `정상`, `중지`, `오류` 등 문구로 구분한다. 요청 일시정지는 정상 서버와 구분해 서버 관리 행에 표시한다. `재시작`은 서버를 다시 실행하고 `업데이트 확인`은 설치 방식에 맞는 버전만 조회한다. 새 버전이 있을 때 해당 Git 또는 ZIP 업데이트 버튼 하나만 표시한다.
 
@@ -151,7 +153,6 @@ Android 배터리 최적화가 Termux를 종료하면 자동 정리가 중단될
 
 ## 업데이트
 
-0.2.28은 비공개 Git의 이전 `work-hap-gpt/termux-bridge` 경로를 한 번의 이전 업데이트를 위한 호환 진입점으로 복원한다. 0.2.10처럼 원격의 옛 package.json부터 읽는 서버도 업데이트 확인을 통과하고 실제 원본인 `gpt-brige-crack/bridge-main`으로 넘어간다. 이전 경로·`.git-source`·`GPT_BRIDGE_SOURCE`가 남아 있어도 새 원본을 우선한다. 계정·pair·작업은 기존 홈 데이터 폴더에 유지한다.
 
 옛 폴더의 package.json은 이전용 고정 버전 0.2.28이며 최신 실행 버전의 기준이 아니다. 이후 업데이트는 새 원본을 확인한다. 호환 폴더를 삭제하면 구버전의 첫 업데이트가 다시 막히므로 유지한다. 실제 Windows PowerShell 동작은 별도 검증이 필요하며, 회귀 검사는 원본 0.2.10 Node 서버와 임시 로컬 Git 저장소로 수행한다.
 
@@ -204,14 +205,14 @@ Android 배터리 최적화가 Termux를 종료하면 자동 정리가 중단될
 0.2.6으로 올리는 첫 업데이트는 기존 서버에 ZIP 업데이트와 설치 방식 감지 기능이 없으므로 한 번만 수동으로 실행한다. Git 설치판은 아래 명령을 쓴다.
 
 ```bash
-cd ~/gpt-codex-work
-git pull --ff-only origin wish-core-patch
-cd gpt-brige-crack/bridge-main
+cd ~/RpCleanerEpub
+git pull --ff-only origin main
+cd main/gpt-bridge
 bash update-termux.sh
 bash ~/local-gpt-subscription-bridge/start.sh
 ```
 
-ZIP 설치판은 공개 배포 폴더에서 최신 ZIP을 다시 받은 뒤 압축 안의 `termux-bridge` 폴더에서 다음을 실행한다.
+ZIP 설치판은 공개 배포 폴더에서 최신 ZIP을 다시 받은 뒤 압축 안의 `gpt-bridge` 폴더에서 다음을 실행한다.
 
 ```bash
 bash update-termux.sh
@@ -224,7 +225,7 @@ bash ~/local-gpt-subscription-bridge/start.sh
 
 - Git 설치판은 **Git 업데이트**가 활성화된다. 현재 clone의 원격 브랜치를 fast-forward로 받은 뒤 설치 파일을 갱신한다. 로컬 수정·앞선 커밋·갈라진 기록은 자동 적용하지 않는다.
 - ZIP 설치판은 **ZIP 업데이트**가 활성화된다. 공개 RpCleanerEpub의 `version.json`과 단독 브리지 ZIP을 비교하고, 적용 시 Node.js로 ZIP을 내려받는다. `unzip`이 없으면 Termux의 `pkg install -y unzip`으로 자동 설치한다. 공식 저장소 주소·32MiB 크기 제한·압축 내부 경로·필수 파일·브리지 버전을 확인한 뒤 프로그램 파일만 갱신한다.
-- 기존 Git 설치판은 한 번 수동 업데이트를 실행하면 설치 원본 경로를 기록한다. 공개 저장소의 기본 clone 위치도 자동으로 찾으며, 특수 경로는 `GPT_BRIDGE_SOURCE=/실제/저장소/.../bridge-main`로 지정할 수 있다.
+- 기존 Git 설치판은 한 번 수동 업데이트를 실행하면 설치 원본 경로를 기록한다. 공개 저장소의 기본 clone 위치도 자동으로 찾으며, 특수 경로는 `GPT_BRIDGE_SOURCE=/실제/저장소/main/gpt-bridge`로 지정할 수 있다.
 
 업데이트 완료 표시가 보이지 않으면 복구 안내를 유지하며, 새 서버에 재연결한 것을 확인한 경우에만 이 안내 기록을 지운다. 계정·pair·작업 기록은 `~/.local-gpt-subscription-bridge`에 그대로 유지한다.
 

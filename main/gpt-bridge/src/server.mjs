@@ -19,10 +19,9 @@ function command(file,args,cwd){return new Promise((resolve,reject)=>{const chil
 export function commandLookup(name,platform=process.platform){return platform==='win32'?{file:'where.exe',args:[name]}:{file:'sh',args:['-c','command -v "$1" >/dev/null 2>&1','sh',name]};}
 function commandExists(name,platform=process.platform){return new Promise(resolve=>{const lookup=commandLookup(name,platform),child=spawn(lookup.file,lookup.args,{stdio:'ignore'});child.on('error',()=>resolve(false));child.on('close',code=>resolve(code===0));});}
 export function gitSourceCandidates({runtimeSource,explicit='',marker='',home=os.homedir()}={}){
-  const sources=[explicit,marker,runtimeSource,path.join(home,'gpt-codex-work','gpt-brige-crack','bridge-main'),path.join(home,'gpt-codex-work','work-hap-gpt','termux-bridge'),path.join(home,'RpCleanerEpub','main','wish-core-hap-gpt','termux-bridge')].filter(Boolean).map(value=>path.resolve(value));
+  const sources=[explicit,marker,runtimeSource,path.join(home,'RpCleanerEpub','main','gpt-bridge'),path.join(home,'RpCleanerEpub','main','wish-core-hap-gpt','termux-bridge')].filter(Boolean).map(value=>path.resolve(value));
   return [...new Set(sources.flatMap(source=>{
     const parent=path.basename(path.dirname(source)).toLowerCase();
-    if(path.basename(source).toLowerCase()==='termux-bridge'&&parent==='work-hap-gpt')return [path.resolve(source,'../../gpt-brige-crack/bridge-main'),source];
     if(path.basename(source).toLowerCase()==='termux-bridge'&&parent==='wish-core-hap-gpt')return [path.resolve(source,'../../gpt-bridge'),source];
     return [source];
   }))];

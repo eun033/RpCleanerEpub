@@ -1,11 +1,42 @@
 'use strict';
 const el=id=>document.getElementById(id);
-const ICON_PATHS={close:'m6 6 12 12 M18 6 6 18',refresh:'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5',restart:'M3 10a9 9 0 1 1 2.6 8.4 M3 4v6h6',chevron:'m9 6 6 6-6 6',download:'M12 3v12 m-5-5 5 5 5-5 M5 16v5h14v-5',spinner:'M21 12a9 9 0 1 1-9-9',check:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M8 12l3 3 5-6',triangle:'M12 3 2 21h20L12 3Z M12 9v5 M12 17h.01',alert:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 7v6 M12 17h.01',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 7v5l3 2',external:'M14 3h7v7 M21 3l-9 9 M10 3H3v18h18v-7'};
+const themeKey='gpt-bridge-theme-v1';
+const systemTheme=matchMedia('(prefers-color-scheme: dark)');
+const themeSelect=el('theme');
+function applyTheme(){
+  const theme=themeSelect.value;
+  document.documentElement.dataset.theme=theme==='system'?(systemTheme.matches?'dark':'light'):theme;
+}
+try{
+  const saved=localStorage.getItem(themeKey);
+  if(saved==='light'||saved==='dark')themeSelect.value=saved;
+}catch{}
+applyTheme();
+systemTheme.addEventListener('change',()=>{if(themeSelect.value==='system')applyTheme();});
+themeSelect.addEventListener('change',()=>{
+  applyTheme();
+  try{
+    if(themeSelect.value==='system')localStorage.removeItem(themeKey);
+    else localStorage.setItem(themeKey,themeSelect.value);
+  }catch{}
+});
+const ICON_PATHS={close:'m6 6 12 12 M18 6 6 18',refresh:'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5',restart:'M3 10a9 9 0 1 1 2.6 8.4 M3 4v6h6',chevron:'m9 6 6 6-6 6',download:'M12 3v12 m-5-5 5 5 5-5 M5 16v5h14v-5',spinner:'M21 12a9 9 0 1 1-9-9',check:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M8 12l3 3 5-6',triangle:'M12 3 2 21h20L12 3Z M12 9v5 M12 17h.01',alert:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 7v6 M12 17h.01',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 7v5l3 2',info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z M12 11v5 M12 7.5h.01',chat:'M3 4h18v12H8l-5 4z M7 8h10 M7 12h7',code:'m8 6-6 6 6 6 m8-12 6 6-6 6 M14 4l-4 16',library:'M3 5h5v14H3z M8 5h5v14H8z M14 6l4-2 5 13-4 2z',external:'M14 3h7v7 M21 3l-9 9 M10 3H3v18h18v-7'};
 function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');for(const [key,value] of Object.entries({viewBox:'0 0 24 24',width:'20',height:'20',fill:'none',stroke:'currentColor','stroke-width':'2','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true',focusable:'false',class:'ui-icon '+name}))svg.setAttribute(key,value);const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',ICON_PATHS[name]);if(name==='check'){const circle=document.createElementNS(svg.namespaceURI,'circle');for(const [key,value] of Object.entries({cx:'12',cy:'12',r:'10',fill:'currentColor',stroke:'none'}))circle.setAttribute(key,value);svg.append(circle);path.setAttribute('d','m7.5 12 3 3 6-6');path.setAttribute('stroke','#fff');path.setAttribute('stroke-width','2.25');}svg.append(path);return svg;}
 el('restart').prepend(icon('restart'));
 for(const id of ['usageRefresh','refreshJobs'])el(id).replaceChildren(icon('refresh'));
 for(const summary of document.querySelectorAll('.fold>summary,.advanced>summary'))summary.prepend(icon('chevron'));
 document.querySelector('.usage-link').replaceChildren(document.createTextNode('ChatGPT 공식 한도 확인'),icon('external'));
+el('partnerIcon').append(icon('library'));
+el('partnerLink').append(icon('external'));
+for(const box of document.querySelectorAll('.usage-note,.jobs-help'))box.prepend(icon('info'));
+for(const control of document.querySelectorAll('.select-control'))control.append(icon('chevron'));
+function buttonFace(button,...content){
+  const face=document.createElement('span');
+  face.className='button-face';
+  face.append(...content);
+  button.replaceChildren(face);
+}
+for(const button of document.querySelectorAll('.btn,.icon-button'))buttonFace(button,...button.childNodes);
 const PAIR_SESSION='gpt-bridge-pair-session-v1',PAIR_LOCAL='gpt-bridge-pair-local-v1',LAST_REFRESH='gpt-bridge-last-refresh-v1',MODEL_CACHE='gpt-bridge-model-cache-v1',UPDATE_STARTED='gpt-bridge-update-started-v1';
 const storage={get:(area,key)=>{try{return area.getItem(key)||'';}catch{return '';}},set:(area,key,value)=>{try{value?area.setItem(key,value):area.removeItem(key);}catch{}}};
 const fragmentPair=new URLSearchParams(location.hash.slice(1)).get('pair')||'',savedPair=storage.get(localStorage,PAIR_LOCAL);
@@ -32,7 +63,7 @@ let messageTimer=null;
 function message(text,error=false,sticky=false,progress=false,tone=''){
   clearTimeout(messageTimer);const toast=el('status'),body=document.createElement('span'),close=document.createElement('button');
   body.className='toast-body';body.textContent=text;if(progress)body.prepend(icon('spinner'));
-  close.type='button';close.className='icon-button toast-close';close.setAttribute('aria-label','알림 닫기');close.append(icon('close'));close.onclick=()=>{toast.hidden=true;clearTimeout(messageTimer);};
+  close.type='button';close.className='icon-button toast-close';close.setAttribute('aria-label','알림 닫기');buttonFace(close,icon('close'));close.onclick=()=>{toast.hidden=true;clearTimeout(messageTimer);};
   toast.className='notice'+(error?' error':progress?' progress':tone?' '+tone:'');toast.setAttribute('role',error?'alert':'status');toast.setAttribute('aria-live',error?'assertive':'polite');toast.replaceChildren(body,close);toast.hidden=false;
   if(!error&&!sticky)messageTimer=setTimeout(()=>{toast.hidden=true;},3000);
 }
@@ -42,6 +73,10 @@ function connectionState(connected,checked=false){
   const wasConnected=localConnected;localConnected=connected;
   if(checked){connectionTime=Date.now();storage.set(sessionStorage,'gpt-bridge-connection-time-v1',String(connectionTime));}
   if(!connected||!wasConnected)el('localDetails').open=!connected;
+  if(!connected){
+    el('serverAccount').classList.remove('connected');
+    el('serverAccount').textContent='미확인';
+  }
   renderLocal();
 }
 function renderLocal(){
@@ -79,63 +114,84 @@ function today(value){const date=new Date(value),now=new Date();return date.getF
 function confirmationTime(value){return today(value)?formatTime(value):new Intl.DateTimeFormat('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(value);}
 function jobTime(value){if(!value)return '—';if(today(value))return formatTime(value);const date=new Date(value),stamp=String(date.getMonth()+1).padStart(2,'0')+'.'+String(date.getDate()).padStart(2,'0');return date.getFullYear()===new Date().getFullYear()?stamp:date.getFullYear()+'\n'+stamp;}
 function duration(job){const end=job.finished_at||Date.now(),start=job.started_at;if(!start)return '';const seconds=Math.max(0,Math.floor((end-start)/1000)),minutes=Math.floor(seconds/60);return minutes?minutes+'분 '+String(seconds%60).padStart(2,'0')+'초':seconds+'초';}
+function renderCalls(node,used,limit){
+  const unit=document.createElement('span');
+  unit.className='usage-unit';
+  unit.textContent='회';
+  node.replaceChildren(used.toLocaleString('ko-KR')+' / '+limit,unit);
+}
 function updateMeter(prefix,used,limit){
   const safeLimit=Math.max(1,Number(limit)||1),percent=Math.min(100,Math.max(0,used/safeLimit*100)),meter=el(prefix+'Meter');
-  const text=el(prefix+'Text');if(text)text.textContent=used+' / '+safeLimit+'회';meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax',String(safeLimit));meter.setAttribute('aria-valuenow',String(used));meter.setAttribute('aria-valuetext',used+'회 사용 / 기준 '+safeLimit+'회');
+  const text=el(prefix+'Text');if(text)renderCalls(text,used,safeLimit);meter.setAttribute('aria-valuemin','0');meter.setAttribute('aria-valuemax',String(safeLimit));meter.setAttribute('aria-valuenow',String(used));meter.setAttribute('aria-valuetext',used+'회 사용 / 기준 '+safeLimit+'회');
   requestAnimationFrame(()=>{meter.querySelector('.meter-fill').style.width=percent+'%';});
 }
-function updateTokens(tokens={}){
-  const range=state?.usage_windows?.[el('tokenScope').value],scope=el('tokenScope').value==='week'?'이번 주':'최근 5시간';
-  el('cumulativeTokens').textContent=(state?.usage_reset_at?'초기화 이후':'전체 기록')+' · 총 '+(Number(tokens.total_tokens)||0).toLocaleString('ko-KR')+' 토큰 · 입력 '+(Number(tokens.input_tokens)||0).toLocaleString('ko-KR')+' · 출력 '+(Number(tokens.output_tokens)||0).toLocaleString('ko-KR');
+function updateWeekUsage(){
   const week=state?.usage_windows?.week;
-  el('weekCalls').textContent=week?week.calls.toLocaleString('ko-KR')+' / '+Math.max(1,Number(state.settings.max_calls_7d)||1)+'회':'집계 미지원';
+  if(week)renderCalls(el('weekCalls'),week.calls,Math.max(1,Number(state.settings.max_calls_7d)||1));
+  else el('weekCalls').textContent='집계 미지원';
   const dates=week?[new Date(week.start_at),new Date(week.end_at-1)]:[];el('weekRange').textContent=week?dates.map(date=>String(date.getMonth()+1).padStart(2,'0')+'.'+String(date.getDate()).padStart(2,'0')).join(' ~ '):'집계 미지원';el('weekRange').title=dates.map(date=>new Intl.DateTimeFormat('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit'}).format(date)).join(' ~ ');
-  el('tokenScopeLabel').textContent=scope+' 총 토큰';
-  if(!range){for(const id of ['tokenInput','tokenOutput','tokenTotal'])el(id).textContent='—';el('tokenNote').textContent='구간별 토큰 집계 미지원 · 전체 누적 기록은 아래에서 확인할 수 있어요.';return;}
-  tokens=range;
+}
+function updateTokens(){
+  const range=state?.usage_windows?.[el('tokenScope').value];
+  const scope=el('tokenScope').value==='week'?'이번 주':'최근 5시간';
+  if(!range){for(const id of ['tokenInput','tokenOutput','tokenTotal'])el(id).textContent='—';el('tokenNote').textContent=state?'구간별 토큰 집계 미지원':'집계 확인 전';return;}
+  const tokens=range;
   for(const [id,key] of [['tokenInput','input_tokens'],['tokenOutput','output_tokens'],['tokenTotal','total_tokens']])el(id).textContent=(Number(tokens[key])||0).toLocaleString('ko-KR');
   const recorded=Number(tokens.recorded_jobs)||0,missing=Number(tokens.unreported_completed)||0,unplaced=Number(tokens.unplaced_completed)||0;
   el('tokenNote').textContent=scope+' 완료 '+tokens.completed_jobs+'건 · 토큰 기록 '+recorded+'건'+(missing?' · 사용량 미확인 '+missing+'건 제외':'')+'. 호출 시작·토큰 완료 시각 기준.'+(unplaced?' 완료 시각이 없는 '+unplaced+'건은 구간 미확인으로 제외.':'');
 }
-el('tokenScope').onchange=()=>updateTokens(state?.tokens);
+el('tokenScope').onchange=updateTokens;
 const validTokens=value=>Number.isSafeInteger(value)&&value>=0;
 const formatTokens=value=>validTokens(value)?value.toLocaleString('ko-KR'):'미제공';
-function jobTokenText(job){
+function renderJobUsage(node,job){
   const usage=job.usage,input=usage?.input_tokens,output=usage?.output_tokens;
-  if(!validTokens(input)||!validTokens(output))return job.status==='running'||job.status==='queued'?'응답 완료 후 실제 사용량을 표시합니다.':'토큰 사용량 추정 못함';
-  const total=input+output;
-  let text='입력 '+formatTokens(input)+' · 출력 '+formatTokens(output)+' · 총 '+formatTokens(total)+' 토큰';
-  const cached=usage.input_tokens_details?.cached_tokens,reasoning=usage.output_tokens_details?.reasoning_tokens;
-  if(validTokens(cached))text+='\n입력 중 캐시 '+formatTokens(cached)+' 토큰 (입력에 포함)';
-  if(validTokens(reasoning))text+='\n출력 중 추론 '+formatTokens(reasoning)+' 토큰 (출력에 포함)';
-  return text;
-}
-function renderLatestUsage(job){
-  const root=el('latestUsage');root.replaceChildren();
-  if(!job){root.textContent='아직 완료된 응답이 없습니다.';return;}
-  const usage=job.usage,input=usage?.input_tokens,output=usage?.output_tokens;
-  if(!validTokens(input)||!validTokens(output)){root.textContent=jobTokenText(job);return;}
-  const cached=usage.input_tokens_details?.cached_tokens,reasoning=usage.output_tokens_details?.reasoning_tokens,hasCache=validTokens(cached)&&cached<=input,hasReasoning=validTokens(reasoning)&&reasoning<=output;
-  const parts=[['input',hasCache?'입력(캐시 제외)':'입력',input-(hasCache?cached:0)],...(hasCache?[['cache','캐시',cached]]:[]),['output',hasReasoning?'출력(추론 제외)':'출력',output-(hasReasoning?reasoning:0)],...(hasReasoning?[['reasoning','추론',reasoning]]:[])];
-  const summary=document.createElement('p'),bar=document.createElement('div'),legend=document.createElement('div');summary.className='sub';summary.textContent='총 '+formatTokens(input+output)+' 토큰 · 입력 '+formatTokens(input)+' · 출력 '+formatTokens(output);bar.className='latest-token-bar';bar.setAttribute('role','img');bar.setAttribute('aria-label',summary.textContent+' · '+parts.map(([,label,value])=>label+' '+formatTokens(value)).join(' · '));legend.className='token-legend';
-  for(const [kind,label,value] of parts){
-    const segment=document.createElement('span'),item=document.createElement('span'),swatch=document.createElement('span');segment.className='token-segment token-'+kind;segment.style.width=(input+output?value/(input+output)*100:0)+'%';segment.style.minWidth=value?'3px':'0px';segment.setAttribute('aria-hidden','true');segment.title=label+' '+formatTokens(value);bar.append(segment);
-    swatch.className='token-swatch token-'+kind;swatch.setAttribute('aria-hidden','true');item.append(swatch,document.createTextNode(label+' '+formatTokens(value)));legend.append(item);
+  if(!validTokens(input)||!validTokens(output)){
+    node.textContent=['running','queued'].includes(job.status)?'응답 완료 후 실제 사용량을 표시합니다.':'토큰 사용량 추정 못함';
+    return;
   }
-  root.append(summary,bar,legend);
-  const note=document.createElement('p');note.className='sub';note.textContent=(hasCache||hasReasoning?'캐시는 입력, 추론은 출력에 포함됩니다. ':'')+'작은 구간은 확대 표시합니다.';root.append(note);
+  const metrics=document.createElement('dl');
+  metrics.className='token-metrics detail-metrics';
+  for(const [label,value] of [['총 토큰',input+output],['입력',input],['출력',output]]){
+    const tile=document.createElement('div'),term=document.createElement('dt'),amount=document.createElement('dd');
+    term.textContent=label;
+    amount.textContent=formatTokens(value);
+    tile.append(term,amount);
+    metrics.append(tile);
+  }
+  node.replaceChildren(metrics);
+  const cached=usage.input_tokens_details?.cached_tokens,reasoning=usage.output_tokens_details?.reasoning_tokens;
+  const parts=[];
+  if(validTokens(cached))parts.push('캐시 '+formatTokens(cached));
+  if(validTokens(reasoning))parts.push('추론 '+formatTokens(reasoning));
+  if(parts.length){
+    const counts=document.createElement('p'),note=document.createElement('p');
+    counts.className=note.className='sub';
+    counts.textContent=parts.join(' · ');
+    note.textContent='캐시는 입력, 추론은 출력에 포함됩니다.';
+    node.append(counts,note);
+  }
 }
 function statusLabel(value,code){return code==='CANCELLED'?'종료':({completed:'완료',running:'진행 중',queued:'대기',error:'오류',blocked_budget:'한도 대기'})[value]||value;}
 function renderAccount(){
   const connected=!!state?.connected,models=modelCache.models;
-  el('accountState').textContent=connected?'연결됨':'연결 필요';el('accountState').classList.toggle('connected',connected);el('login').textContent=connected?'재연결':'계정 연결';el('models').disabled=!connected||modelChecking;el('models').replaceChildren(...(modelChecking?[icon('spinner')]:[]),document.createTextNode(modelChecking?'확인 중...':'모델 확인'));el('logout').hidden=!connected;
+  const account=el('serverAccount');
+  account.textContent=localConnected&&state?(connected?'연결됨':'연결 필요'):'미확인';
+  account.classList.toggle('connected',localConnected&&connected);
+  if(localConnected&&state)account.prepend(icon(connected?'check':'alert'));
+  el('accountState').textContent=connected?'연결됨':'연결 필요';el('accountState').className='chip '+(connected?'connected':'warning');buttonFace(el('login'),connected?'재연결':'계정 연결');el('models').disabled=!connected||modelChecking;buttonFace(el('models'),...(modelChecking?[icon('spinner')]:[]),document.createTextNode(modelChecking?'확인 중...':'모델 확인'));el('logout').hidden=!connected;
   if(connected&&models.length)el('modelList').textContent=models.map(model=>(model.name||model.slug)+' · '+model.slug).join('\n');
   else if(connected&&modelCache.at)el('modelList').textContent='마지막 확인에서 사용 가능한 모델이 없었습니다. [모델 확인]으로 다시 가져올 수 있습니다.';
   else if(connected)el('modelList').textContent='ChatGPT 계정에 연결되었습니다. 모델 정보를 가져오는 중이거나 [모델 확인]을 눌러 갱신할 수 있습니다.';
   else el('modelList').textContent='ChatGPT 계정 연결이 필요합니다.';
   el('modelRefresh').textContent=modelCache.at?'마지막 모델 확인 '+confirmationTime(modelCache.at):'확인 기록 없음';
-  el('modelState').textContent=modelChecking?'확인 중':modelFailed?'확인 실패':modelCache.at?(modelFresh?'새로 확인함':'저장된 목록'):'모델 미확인';el('modelState').className='chip'+(modelFailed?' warning':modelFresh?' success':'');
-  el('modelSummary').textContent=connected?'연결됨 · '+(modelCache.at?'사용 가능 모델 '+models.length+'개':'모델 확인 필요'):'계정 연결이 필요합니다.';
+  el('modelState').textContent=modelChecking?'확인 중':modelFailed?'확인 실패':modelCache.at?(modelFresh?'새로 확인함':'저장된 목록'):'모델 미확인';el('modelState').className=modelFailed?'chip warning':'metadata';
+  const summary=el('modelSummary');
+  summary.textContent=connected?(modelCache.at?'사용 가능 모델':'모델 확인 필요'):'계정 연결이 필요합니다.';
+  if(connected&&modelCache.at){
+    const count=document.createElement('b');
+    count.textContent=models.length+'개';
+    summary.append(' ',count);
+  }
 }
 function availableUpdate(){const method=state?.install_method,item=updateStates[method];return !updateCheckFailed&&state?.update_methods?.includes(method)&&item?.status==='available'?method:'';}
 function renderUpdate(){
@@ -144,13 +200,16 @@ function renderUpdate(){
   el('updateResult').textContent=methods.size?item?(labels[item.status]||'확인하지 못했습니다.'):'업데이트를 확인해 주세요.':['git','zip'].includes(installed)?'관리 화면에서 업데이트하려면 감독 실행이 필요합니다.':'설치 상태를 확인하세요.';
   if(recovery?.kind==='update')el('updateResult').textContent=({applying:'업데이트 적용 중',restarting:'브리지 재시작 중',verifying:'업데이트 결과 확인 중',unknown:'업데이트 결과 미확인',complete:'업데이트 완료'})[recovery.phase]||'업데이트 결과 확인 중';
   else if(updateChecking)el('updateResult').textContent='업데이트 확인 중';else if(updateCheckFailed)el('updateResult').textContent='업데이트 확인 불가';
+  el('updateResult').classList.toggle('warning',updateCheckFailed||recovery?.phase==='unknown'||!!item&&!['current','available'].includes(item.status));
   el('updateResult').hidden=!state||!!methods.size&&!updateCheckFailed&&(!item||['current','available'].includes(item.status));
   const button=el('checkUpdate');button.dataset.action=pending?'recover':available?'apply':'check';button.className='btn '+(available&&!pending?'primary':'secondary');
   button.disabled=updateChecking||reconnecting||(!pending&&(!methods.size||!!state?.update_busy||!!available&&!!state?.restart_busy));
-  button.replaceChildren(icon(updateChecking||reconnecting?'spinner':available&&!pending?'download':'refresh'),document.createTextNode(updateChecking?'확인 중...':pending?(recovery.kind==='restart'?'연결 다시 확인':'결과 다시 확인'):available?'업데이트':'업데이트 확인'));
-  const badge=el('updateBadge');badge.hidden=!state||!methods.size;badge.className='chip update-badge';
-  badge.textContent=pending?(recovery.phase==='unknown'?'결과 미확인':'진행 중'):updateChecking?'확인 중':updateCheckFailed?'확인 불가':available?'v'+item.latest_version+' 업데이트 가능':item&&(['current','available'].includes(item.status))?'최신 버전':'미확인';
-  if(!updateChecking&&!updateCheckFailed&&!pending&&(available||item&&['current','available'].includes(item.status)))badge.classList.add('success');
+  buttonFace(button,icon(updateChecking||reconnecting?'spinner':available&&!pending?'download':'refresh'),document.createTextNode(updateChecking?'확인 중...':pending?(recovery.kind==='restart'?'연결 다시 확인':'결과 다시 확인'):available?'업데이트':'업데이트 확인'));
+  const badge=el('updateBadge');
+  badge.textContent=state&&!methods.size&&!pending?'지원 안 함':pending?(recovery.phase==='unknown'?'결과 미확인':'진행 중'):updateChecking?'확인 중':updateCheckFailed?'확인 불가':available?'v'+item.latest_version+' 업데이트 가능':item&&(['current','available'].includes(item.status))?'최신 버전':'미확인';
+  if(updateCheckFailed||pending)badge.className='chip warning';
+  else if(!updateChecking&&(available||item&&['current','available'].includes(item.status)))badge.className='chip success';
+  else badge.className='metadata';
   el('usageReset').disabled=usageResetDisabled();
 }
 async function checkUpdates(announce=true){
@@ -186,7 +245,10 @@ function renderJobs(){
   }
   head.append(headRow);table.append(head);
   let openButton=null,openRow=null,index=0;
-  const close=()=>{if(openRow){openRow.hidden=true;openButton.setAttribute('aria-expanded','false');}openRow=null;openButton=null;};
+  const close=()=>{if(openRow){
+    if(openRow.contains(document.activeElement))openButton.focus();
+    openRow.previousElementSibling.classList.remove('expanded');
+    openRow.hidden=true;openButton.setAttribute('aria-expanded','false');}openRow=null;openButton=null;};
   table.addEventListener('keydown',event=>{if(event.key==='Escape'&&openRow){const target=openButton;close();target.focus();event.preventDefault();}});
   for(const group of groups){
     if(!group.jobs.length)continue;
@@ -203,39 +265,99 @@ function renderJobs(){
       mobileModel.className='mobile-model';mobileModel.textContent=' · '+[job.model,job.effort].filter(Boolean).join(' · ');meta.append(mobileModel);meta.title=[client.name,job.model,job.effort].filter(Boolean).join(' · ');
       text.className='job-title-text';text.append(name,meta);toggle.type='button';toggle.className='job-toggle';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label',title+' '+elapsed.textContent+' 상세');toggle.append(icon('chevron'),text);titleCell.append(toggle);
       modelCell.className='model-column';const model=document.createElement('span'),effort=document.createElement('span');model.className='job-model';model.textContent=job.model||'—';model.title=job.model||'';effort.className='job-meta';effort.textContent=job.effort||'';modelCell.append(model,effort);
-      statusCell.className='status-column';const status=document.createElement('span');status.className='job-status chip';
-      if(job.status==='completed'){const dot=document.createElement('span');dot.className='status-dot';dot.setAttribute('aria-hidden','true');status.append(dot);}else status.append(icon(job.status==='running'?'spinner':job.status==='queued'?'clock':'alert'));
-      status.title=statusLabel(job.status,job.error_code);status.append(document.createTextNode(job.status==='blocked_budget'?'한도':status.title));statusCell.append(status);
+      statusCell.className='status-column';const status=document.createElement('span');status.className='job-status chip '+(job.status==='completed'?'success':['queued','running','blocked_budget'].includes(job.status)?'warning':'error');
+      status.title=statusLabel(job.status,job.error_code);status.append(document.createTextNode(status.title));statusCell.append(status);
       timeCell.className='time-column';const time=document.createElement('time');time.textContent=jobTime(job.created_at);if(job.created_at)time.dateTime=new Date(job.created_at).toISOString();time.title=formatDateTime(job.created_at);time.setAttribute('aria-label',time.title);timeCell.append(time);
+      if(['queued','running','blocked_budget'].includes(job.status)){
+        const cancel=document.createElement('button');
+        cancel.type='button';
+        cancel.className='btn danger cancel-job';
+        buttonFace(cancel,'강제 종료');
+        cancel.setAttribute('aria-label',title+' 강제 종료');
+        cancel.addEventListener('click',event=>{
+          event.stopPropagation();
+          if(busy||!confirm('이 작업을 강제 종료할까요? 진행 중인 요청의 사용량은 반환되지 않을 수 있습니다. 자동 재요청하지 않습니다.'))return;
+          cancel.disabled=true;
+          run(async()=>{
+            try{
+              await api('/api/jobs/'+job.request_id+'/cancel',{});
+            }catch(error){
+              cancel.disabled=false;
+              if(event.detail===0)cancel.focus();
+              throw error;
+            }
+            try{
+              await refresh(false);
+            }catch(error){
+              throw Error('작업은 종료되었지만 목록을 갱신하지 못했습니다. 최근 작업 상태를 다시 확인해 주세요.',{cause:error});
+            }
+            if(event.detail===0)el('refreshJobs').focus();
+            message('작업을 강제 종료했습니다.');
+          },'jobsFeedback');
+        });
+        titleCell.append(cancel);
+      }
       row.append(titleCell,modelCell,statusCell,timeCell);
       const detailRow=document.createElement('tr'),detailCell=document.createElement('td'),body=document.createElement('div');
       detailRow.className='job-detail';detailRow.hidden=true;detailCell.className='job-span';detailCell.colSpan=compactJobs.matches?3:4;body.className='job-body';body.id='job-detail-'+index++;toggle.setAttribute('aria-controls',body.id);
-      const overview=document.createElement('p'),usage=document.createElement('p'),feedback=document.createElement('p');
-      overview.className='job-overview';overview.textContent=statusLabel(job.status,job.error_code)+' · '+(job.started_at?'소요 '+duration(job):'실행 전');
-      usage.className='job-usage';usage.textContent=jobTokenText(job);feedback.className='job-feedback';feedback.textContent='저장된 결과를 조회합니다.';
+      const heading=document.createElement('p'),headingTitle=document.createElement('strong'),overview=document.createElement('span');
+      heading.className='job-heading';
+      headingTitle.textContent='작업 상세';
+      overview.className='job-overview';
+      const statusSummary=entry=>statusLabel(entry.status,entry.error_code)+' · '+(entry.started_at?duration(entry)+' 소요':'실행 전');
+      overview.textContent=statusSummary(job);
+      heading.append(headingTitle,overview);
+      const usage=document.createElement('div'),feedback=document.createElement('p');
+      usage.className='job-usage';
+      renderJobUsage(usage,job);
+      feedback.className='job-feedback';
+      feedback.setAttribute('role','status');
+      feedback.textContent='저장된 결과를 조회합니다.';
       const responseDetails=document.createElement('details'),responseTitle=document.createElement('summary'),responseText=document.createElement('pre');
-      responseDetails.className='fold response-details';responseTitle.append(icon('chevron'),document.createTextNode('응답 내용'));responseText.textContent='조회 중입니다.';responseDetails.append(responseTitle,responseText);
+      responseDetails.className='fold response-details';
+      responseTitle.append(icon('chat'),'응답 내용',icon('chevron'));
+      responseText.textContent='조회 중입니다.';
+      responseDetails.append(responseTitle,responseText);
       const rawDetails=document.createElement('details'),rawTitle=document.createElement('summary'),rawText=document.createElement('pre');
-      rawDetails.className='fold raw-details';rawTitle.append(icon('chevron'),document.createTextNode('원본 로그'));rawDetails.append(rawTitle,rawText);
-      const created=document.createElement('p');created.className='sub';created.textContent='요청 '+formatDateTime(job.created_at);body.append(overview,usage,created,feedback,responseDetails,rawDetails);detailCell.append(body);detailRow.append(detailCell);
+      rawDetails.className='fold raw-details';
+      rawTitle.append(icon('code'),'원본 로그',icon('chevron'));
+      rawDetails.append(rawTitle,rawText);
+      const created=document.createElement('p'),stamp=document.createElement('time');
+      created.className='job-date';
+      stamp.textContent=formatDateTime(job.created_at);
+      if(job.created_at)stamp.dateTime=new Date(job.created_at).toISOString();
+      created.append('요청 시각',stamp);
+      const accordion=document.createElement('div');
+      accordion.className='job-accordion';
+      accordion.append(responseDetails,rawDetails);
+      const reveal=document.createElement('div'),clip=document.createElement('div');
+      reveal.className='job-reveal';
+      body.append(heading,usage,created,feedback,accordion);
+      clip.append(body);
+      reveal.append(clip);
+      detailCell.append(reveal);
+      detailRow.append(detailCell);
       let loaded=false,saved=null;
       rawDetails.addEventListener('toggle',()=>{if(rawDetails.open&&saved)rawText.textContent=JSON.stringify(saved,null,2);});
       const expand=()=>{
-        if(openRow===detailRow){close();return;}close();detailRow.hidden=false;toggle.setAttribute('aria-expanded','true');openRow=detailRow;openButton=toggle;
+        if(openRow===detailRow){close();return;}close();detailRow.hidden=false;row.classList.add('expanded');toggle.setAttribute('aria-expanded','true');openRow=detailRow;openButton=toggle;
         if(loaded)return;loaded=true;
         api('/api/jobs/'+job.request_id).then(data=>{
-          saved=data;feedback.textContent=data.message||data.wait_message||'';feedback.hidden=!feedback.textContent;
-          const fresh={...job,...data};usage.textContent=jobTokenText(fresh);overview.textContent=statusLabel(fresh.status,fresh.error_code)+' · '+(fresh.started_at?'소요 '+duration(fresh):'실행 전');
+          saved=data;
+          const fresh={...job,...data};
+          const partialWarning=data.partial_text&&data.status!=='completed'?'미완료 부분 응답입니다. 원문에 적용하지 마세요.':'';
+          feedback.textContent=[data.message||data.wait_message,partialWarning].filter(Boolean).join('\n');
+          feedback.hidden=!feedback.textContent;
+          feedback.classList.toggle('error',fresh.status==='error');
+          feedback.classList.toggle('warning-box',fresh.status==='blocked_budget'||!!partialWarning);
+          renderJobUsage(usage,fresh);
+          overview.textContent=statusSummary(fresh);
           responseText.textContent=data.status==='completed'?(data.text||'응답 내용이 없습니다.'):data.partial_text?'미완료 부분 응답입니다. 원문에 적용하지 마세요.\n'+data.partial_text:data.message||'완료된 응답이 없습니다.';
           if(rawDetails.open)rawText.textContent=JSON.stringify(data,null,2);
           if(data.status==='blocked_budget'){
-            const resume=document.createElement('button');resume.className='btn secondary';resume.textContent='설정 확인 후 작업 재개';resume.addEventListener('click',()=>run(async()=>{await api('/api/jobs/'+job.request_id+'/resume',{});await refresh();}));body.append(resume);
+            const resume=document.createElement('button');resume.className='btn secondary';buttonFace(resume,'설정 확인 후 작업 재개');resume.addEventListener('click',()=>run(async()=>{await api('/api/jobs/'+job.request_id+'/resume',{});await refresh();}));body.append(resume);
           }
-          if(['queued','running','blocked_budget'].includes(data.status)){
-            const cancel=document.createElement('button');cancel.className='btn cancel-job';cancel.textContent='강제 종료';
-            cancel.addEventListener('click',()=>{if(busy)return;if(!confirm('이 작업을 강제 종료할까요? 진행 중인 요청의 사용량은 반환되지 않을 수 있습니다. 자동 재요청하지 않습니다.'))return;cancel.disabled=true;run(async()=>{try{await api('/api/jobs/'+job.request_id+'/cancel',{});await refresh(false);message('작업을 강제 종료했습니다.');}catch(error){cancel.disabled=false;feedback.hidden=false;feedback.textContent=error.message;throw error;}},'serverFeedback');});body.append(cancel);
-          }
-        }).catch(error=>{loaded=false;feedback.hidden=false;feedback.textContent=error.message;});
+        }).catch(error=>{loaded=false;feedback.hidden=false;feedback.classList.add('error');feedback.textContent=error.message;});
       };
       toggle.addEventListener('click',expand);row.addEventListener('click',event=>{if(!event.target.closest('button'))expand();});
       section.append(row,detailRow);
@@ -250,19 +372,40 @@ function render(){
   el('week_start').value=String(state.settings.week_start??1);
   el('week_start').disabled=!state.usage_windows?.week;
   el('bridgeVersion').textContent='v'+state.version;document.title='GPT 브리지 '+state.version;
-  el('pause').textContent=state.settings.paused?'요청 재개':'요청 일시정지';el('restart').disabled=!state.can_restart||state.restart_busy||!!pendingRecovery()||reconnecting;
-  renderLocal();renderAccount();renderUpdate();serverState('정상','online');updateMeter('usage5',state.calls.five_hours,state.settings.max_calls_5h);el('usage7Meter').hidden=!state.usage_windows?.week;if(state.usage_windows?.week)updateMeter('usage7',state.usage_windows.week.calls,state.settings.max_calls_7d);updateTokens(state.tokens);renderJobs();
+  el('pause').classList.toggle('warning',!state.settings.paused);
+  buttonFace(el('pause'),state.settings.paused?'요청 재개':'요청 일시정지');el('restart').disabled=!state.can_restart||state.restart_busy||!!pendingRecovery()||reconnecting;
+  renderLocal();renderAccount();renderUpdate();serverState('정상','online');el('usage5Meter').hidden=false;updateMeter('usage5',state.calls.five_hours,state.settings.max_calls_5h);el('usage7Meter').hidden=!state.usage_windows?.week;if(state.usage_windows?.week)updateMeter('usage7',state.usage_windows.week.calls,state.settings.max_calls_7d);updateWeekUsage();updateTokens();renderJobs();
   el('usageReset').disabled=usageResetDisabled();
   el('usageResetInfo').textContent=state.usage_reset_at?' · '+formatDateTime(state.usage_reset_at)+' 초기화 이후 집계':'';
-  const latest=(state.recent||[]).filter(job=>job.status==='completed').sort((a,b)=>(b.finished_at||b.created_at)-(a.finished_at||a.created_at))[0];
-  renderLatestUsage(latest);
-  el('latestUsageMeta').textContent=latest?[latest.client?.task_name,latest.model,formatDateTime(latest.finished_at||latest.created_at),state.usage_reset_at&&latest.finished_at&&latest.finished_at<state.usage_reset_at?'초기화 이전 기록':''].filter(Boolean).join(' · '):'';
+
 }
 function saveRefreshTime(){const now=Date.now();storage.set(localStorage,LAST_REFRESH,String(now));el('lastRefresh').textContent='마지막 갱신 '+formatTime(now);}
 async function refresh(announce=true){try{state=await api('/api/status');render();saveRefreshTime();if(pendingRecovery()&&!reconnecting){if(recoveryConfirmed(state))recoveryComplete(state,true);else recoveryUnknown(state);}else if(announce)message('서버 상태와 로컬 사용량을 갱신했습니다.');return state;}catch(error){serverState(error.status===401?'연결 필요':error.status?'오류':'중지',error.status?'error':'warning');throw error;}}
 async function run(task,target='serverFeedback'){if(busy)return;busy=true;feedback(target,'');try{await task();}catch(error){feedback(target,error.message,'error');message(error.message,true);}finally{busy=false;}}
-function selectTab(name){for(const tab of document.querySelectorAll('[data-tab]'))tab.setAttribute('aria-selected',String(tab.dataset.tab===name));for(const panel of document.querySelectorAll('.tab-panel'))panel.hidden=panel.id!==name+'Panel';}
-for(const tab of document.querySelectorAll('[data-tab]'))tab.addEventListener('click',()=>selectTab(tab.dataset.tab));
+const tabs=[...document.querySelectorAll('[data-tab]')];
+const tabBar=document.querySelector('.tabs');
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+let selectedTab=-1,panelMotion;
+reducedMotion.addEventListener('change',()=>{if(reducedMotion.matches)panelMotion?.cancel();});
+function selectTab(name){
+  const next=tabs.findIndex(tab=>tab.dataset.tab===name);
+  if(next===selectedTab||next<0)return;
+  const previous=selectedTab,offset=next>previous?12:-12;
+  selectedTab=next;
+  panelMotion?.cancel();
+  if(previous>=0)tabBar.dataset.motion='';
+  tabBar.style.setProperty('--tab-index',next);
+  for(const [index,tab] of tabs.entries())tab.setAttribute('aria-selected',String(index===next));
+  const activePanel=el(name+'Panel');
+  for(const panel of document.querySelectorAll('.tab-panel'))panel.hidden=panel!==activePanel;
+  if(previous<0||reducedMotion.matches)return;
+  panelMotion=activePanel.animate([
+    {transform:'translateX('+offset+'px)',opacity:.65,easing:'ease-out'},
+    {transform:'translateX('+(-offset/6)+'px)',opacity:.96,offset:.75,easing:'ease-out'},
+    {transform:'translateX(0)',opacity:1}
+  ],{duration:260});
+}
+for(const tab of tabs)tab.addEventListener('click',()=>selectTab(tab.dataset.tab));
 selectTab(pair?'server':'settings');
 el('rememberPair').addEventListener('change',()=>{remember();renderLocal();});
 el('disconnectLocal').onclick=()=>run(async()=>{

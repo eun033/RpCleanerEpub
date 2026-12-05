@@ -4,7 +4,7 @@ task_source=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 task_target="$HOME/local-gpt-subscription-bridge"
 [[ -d "$task_target" ]] || { echo '먼저 install-termux.sh로 설치하세요.'; exit 1; }
 if command -v git >/dev/null 2>&1 && task_repo=$(git -C "$task_source" rev-parse --show-toplevel 2>/dev/null); then
-  for task_candidate in "$task_repo/gpt-brige-crack/bridge-main" "$task_repo/main/gpt-bridge"; do
+  for task_candidate in "$task_repo/main/gpt-bridge"; do
     if [[ "$task_candidate" != "$task_source" && -f "$task_candidate/package.json" && -f "$task_candidate/update-termux.sh" ]]; then
       task_source="$task_candidate"
       break
