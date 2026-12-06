@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽🐡🪨 Wish RP Core HAP-gpt
 // @namespace    local.rp.context.manager.hap.gpt
-// @version      0.2.19
+// @version      0.2.20
 // @updateURL    https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @downloadURL  https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @description  HAP 0.0.9에 로컬 ChatGPT 구독 연결을 병렬 추가한 별도 userscript
@@ -262,7 +262,7 @@
   // extract request 112~130 s at 250~267 output tokens/s, the time set by the output tokens (max_tokens, reasoning included).
   // 600 s holds the setting's 65536-token ceiling at half that speed. Only this request uses it (callAiProvider).
   const AI_DEEPSEEK_THINKING_TIMEOUT_MS = 600000;
-  const HAP_GPT_CLIENT_VERSION = '0.2.19';
+  const HAP_GPT_CLIENT_VERSION = '0.2.20';
   // HAP-gpt local bridge client. OAuth tokens never enter this userscript.
   class WishChatGptSubscriptionClient {
     constructor({ connection, storageKey = 'wish-chatgpt-subscription-pending-v1', getValue = GM_getValue, setValue = GM_setValue, request = GM_xmlhttpRequest, lock = globalThis.navigator?.locks, statusRetryDelays = [250,750,1500,3000] } = {}) {
@@ -12800,7 +12800,9 @@ function remapLogSelectionKeysByMatch(room,oldBlocks,newBlocks){
             next[field]=text;
           }
           if(u.kind==='lore'&&Object.hasOwn(next,'full')&&(next.compact.length>12000||next.micro.length>4000||next.compact.length>next.full.length||next.micro.length>next.compact.length))throw Error(u.title+': 자료집은 full ≥ compact ≥ micro 순서이며 compact 12,000자·micro 4,000자 이하여야 합니다.');
-          if(unitSize(u,next)>unitSize(u))throw Error(u.title+': 원문보다 길어졌습니다. 유지하려면 keep을 사용해 주세요.');
+          if(unitSize(u,next)>unitSize(u)) {
+            return {...u,action:'keep',next:clone(u.fields),changed:false,warnings:[],skippedProposal:next};
+          }
         }
         return {...u,action:result.action,next,reason:result.reason||'',changed:result.action==='delete'||result.action==='rewrite'&&stable(next)!==stable(u.fields),warnings:[...new Set(warnings)]};
       });
@@ -13033,7 +13035,7 @@ function remapLogSelectionKeysByMatch(room,oldBlocks,newBlocks){
     }
     function visibleRows(d) {
       const q=str(d.draft.query).toLocaleLowerCase();
-      return d.rows.filter(r=>(d.draft.filter!=='changes'||r.changed)&&(d.draft.filter!=='delete'||r.action==='delete')&&(d.draft.filter!=='warnings'||r.warnings.length)&&(!q||(r.title+'\n'+Object.values(r.fields).join('\n')+'\n'+Object.values(r.next).join('\n')).toLocaleLowerCase().includes(q)));
+      return d.rows.filter(r=>(d.draft.filter!=='changes'||r.changed||r.skippedProposal)&&(d.draft.filter!=='delete'||r.action==='delete')&&(d.draft.filter!=='warnings'||r.warnings.length)&&(d.draft.filter!=='skipped'||r.skippedProposal)&&(!q||(r.title+'\n'+Object.values(r.fields).join('\n')+'\n'+Object.values(r.skippedProposal||r.next).join('\n')).toLocaleLowerCase().includes(q)));
     }
     function select(id,all) {
       const d=WUI.ui.dlg(id);if(!d||d.busy)return;
@@ -23453,6 +23455,7 @@ diff:`<div class="m3-shell">
     },
     freeCompressionReview(d) {
       const counts=FreeCompression.stats(d.job.inventory.units,d.rows,d.draft.pick),met=counts.saved*100>=counts.before*d.job.options.target,visible=FreeCompression.visibleRows(d),limit=Number(d.draft.limit)||30;
+      const skipped=d.rows.filter(r=>r.skippedProposal).length;
       const cards=visible.slice(0,limit).map(r=>{
         const open=!!d.draft.open[r.id],picked=!!d.draft.pick[r.id],before=FreeCompression.unitSize(r),after=r.action==='delete'?0:FreeCompression.unitSize(r,r.next);
         const text=fields=>Object.entries(fields).map(([key,value])=>(Object.keys(fields).length>1?'['+(SecondaryRebuild.FIELD_LABELS[key]||key)+']\n':'')+value).join('\n\n');
@@ -23460,13 +23463,15 @@ diff:`<div class="m3-shell">
           '<button type="button" class="m3-secondary-check" role="checkbox" aria-checked="'+picked+'" aria-label="'+esc(r.title+' 교체 선택')+'" data-act="freeCompressionToggle" data-arg="'+d.id+'|'+r.id+'"'+(!r.changed||d.busy?' disabled':'')+'>'+(picked?ic('check'):'')+'</button>'+
           '<button type="button" class="m3-copy-title" data-act="freeCompressionExpand" data-arg="'+d.id+'|'+r.id+'" aria-expanded="'+open+'"><b>'+esc(r.title)+'</b><small>'+esc(FreeCompression.LABELS[r.category]||r.category)+' · '+fmt(before)+' → '+fmt(after)+'자 · '+(r.action==='delete'?'항목 삭제':r.changed?'본문 교체':'원문 유지')+'</small></button>'+
           btn(open?'접기':'전후 비교','freeCompressionExpand',{arg:d.id+'|'+r.id,cls:'quiet mini',dis:d.busy})+'</div>'+
-          (open?'<div class="m3-secondary-compare"><section><div class="wp-sec-head"><b>교체 전 원문</b></div><pre>'+esc(text(r.fields))+'</pre></section><section><div class="wp-sec-head"><b>'+(r.action==='delete'?'이 항목 삭제':'교체 후 본문')+'</b></div><pre>'+esc(r.action==='delete'?'삭제 이유: '+r.reason:text(r.next))+'</pre></section></div>':'')+
+          (open?'<div class="m3-secondary-compare"><section><div class="wp-sec-head"><b>교체 전 원문</b></div><pre>'+esc(text(r.fields))+'</pre></section><section><div class="wp-sec-head"><b>'+(r.skippedProposal?'AI 제안 · 적용 제외':r.action==='delete'?'이 항목 삭제':'교체 후 본문')+'</b></div><pre>'+esc(r.action==='delete'?'삭제 이유: '+r.reason:text(r.skippedProposal||r.next))+'</pre></section></div>':'')+
+          (r.skippedProposal?'<div class="m3-secondary-caution">AI 제안이 '+fmt(FreeCompression.unitSize(r,r.skippedProposal)-before)+'자 길어져 원문을 유지합니다.</div>':'')+
           (r.warnings.length?'<div class="m3-secondary-caution"><b>확인할 변화</b> · '+r.warnings.map(esc).join(' · ')+'<br>자유 압축에서는 차단하지 않습니다. 중요한 조건이 빠지지 않았는지 비교해 주세요.</div>':'')+'</article>';
       }).join('');
       return sheet(d,{title:'자유 압축 결과 · 원문 교체',desc:esc(d.job.label)+' · 교체 전 원본 자동 보관',wide:true,
         body:'<section class="m3-panel"><div class="m3-row m3-sp"><b>선택한 결과: '+fmt(counts.before)+' → '+fmt(counts.after)+'자</b><strong>'+counts.percent+'% 축소</strong></div><p class="m3-muted">목표 '+d.job.options.target+'% · 교체 '+counts.changed+'항목 / 이 중 삭제 '+counts.deleted+'항목 · 자료집은 full 기준, 연표·서식·AI 답변 별도</p></section>'+
-          (!met?'<div class="m3-status m3-warning">'+ic('alert')+'<span><b>목표 축소율에 아직 못 미쳤습니다.</b><br>같은 AI 대화에서 더 압축한 JSON을 다시 받거나, 아래에서 이 결과를 그대로 사용할 수 있습니다.</span></div>'+tog('목표에 못 미쳐도 이 결과 사용',D(d,'allowBelow'),!!d.draft.allowBelow,'축소율을 확인한 뒤 선택하세요.'):'')+
-          '<div class="m3-copy-filter">'+inp(D(d,'query'),d.draft.query||'','제목·원문·압축본 검색')+selc(D(d,'filter'),d.draft.filter,[['changes','변경 제안'],['all','전체 항목'],['delete','삭제 항목'],['warnings','표현·수치 변화']],'m3-select')+'</div>'+
+          (skipped?'<div class="m3-status m3-warning">'+ic('alert')+'<span>원문보다 길어진 '+fmt(skipped)+'개 제안은 적용에서 제외했습니다.</span></div>':'')+
+          (!met&&counts.changed?'<div class="m3-status m3-warning">'+ic('alert')+'<span><b>목표 축소율에 아직 못 미쳤습니다.</b><br>같은 AI 대화에서 더 압축한 JSON을 다시 받거나, 아래에서 이 결과를 그대로 사용할 수 있습니다.</span></div>'+tog('목표에 못 미쳐도 이 결과 사용',D(d,'allowBelow'),!!d.draft.allowBelow,'축소율을 확인한 뒤 선택하세요.'):'')+
+          '<div class="m3-copy-filter">'+inp(D(d,'query'),d.draft.query||'','제목·원문·압축본 검색')+selc(D(d,'filter'),d.draft.filter,[['changes',skipped?'변경·제외 제안':'변경 제안'],['all','전체 항목'],['delete','삭제 항목'],['warnings','표현·수치 변화'],...(skipped?[['skipped','적용 제외']]:[])],'m3-select')+'</div>'+
           '<div class="m3-toolbar m3-secondary-toolbar"><span class="m3-muted m3-grow">표시 '+Math.min(limit,visible.length)+' / '+visible.length+'항목</span>'+btn('변경 전체 선택','freeCompressionSelect',{arg:d.id+'|all',cls:'mini',dis:d.busy})+btn('선택 해제','freeCompressionSelect',{arg:d.id+'|none',cls:'mini',dis:d.busy})+'</div>'+
           (cards||empty('표시할 항목이 없습니다.'))+(visible.length>limit?btn('더 보기','freeCompressionMore',{arg:d.id,cls:'mini',dis:d.busy}):'')+
           '<div class="m3-status m3-warning m3-topgap">'+ic('alert')+'<span>선택 항목의 저장 본문을 교체하고 삭제 항목은 기억에서 뺍니다. 기존 2차 압축 표현은 해제됩니다. 날짜·인물 연결 검사는 구조 오류를 막는 검사이며, 의미 보존 여부는 직접 비교해 주세요.</span></div>'+
@@ -25417,7 +25422,7 @@ WUIAutoSave.install();
 (function () {
   'use strict';
 
-  const PATCH_VERSION = '0.2.19-hap-gpt';
+  const PATCH_VERSION = '0.2.20-hap-gpt';
   const SUPPORTED_CORE_MAJOR = 2;
   const VERIFIED_CORE_VERSION = '2.0.5';
   const BACKUP_ENGINE = 'native';
