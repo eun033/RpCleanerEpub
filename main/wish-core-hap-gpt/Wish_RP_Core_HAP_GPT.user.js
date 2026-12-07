@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽🐡🪨 Wish RP Core HAP-gpt
 // @namespace    local.rp.context.manager.hap.gpt
-// @version      0.2.20
+// @version      0.2.21
 // @updateURL    https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @downloadURL  https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @description  HAP 0.0.9에 로컬 ChatGPT 구독 연결을 병렬 추가한 별도 userscript
@@ -262,7 +262,7 @@
   // extract request 112~130 s at 250~267 output tokens/s, the time set by the output tokens (max_tokens, reasoning included).
   // 600 s holds the setting's 65536-token ceiling at half that speed. Only this request uses it (callAiProvider).
   const AI_DEEPSEEK_THINKING_TIMEOUT_MS = 600000;
-  const HAP_GPT_CLIENT_VERSION = '0.2.20';
+  const HAP_GPT_CLIENT_VERSION = '0.2.21';
   // HAP-gpt local bridge client. OAuth tokens never enter this userscript.
   class WishChatGptSubscriptionClient {
     constructor({ connection, storageKey = 'wish-chatgpt-subscription-pending-v1', getValue = GM_getValue, setValue = GM_setValue, request = GM_xmlhttpRequest, lock = globalThis.navigator?.locks, statusRetryDelays = [250,750,1500,3000] } = {}) {
@@ -4183,9 +4183,10 @@ const ExternalReplay=(()=>{
       ? current.userId===String(baseline.userId||'')
       : !!current.userId&&current.userId!==String(baseline.userId||'');
   }
-  function deleteGenerationGateIfCurrent(rid,gate) {
+  function deleteGenerationGateIfCurrent(rid,gate,completedFrame=null) {
     rid=String(rid||'');
     if(!rid||generationGates.get(rid)!==gate)return false;
+    if(completedFrame)rememberRerollInjection(gate,completedFrame);
     generationGates.delete(rid);
     {const l=failedSendDrafts.get(rid);if(l){const k=l.filter(it=>it.gateToken!==gate.token);if(k.length)failedSendDrafts.set(rid,k);else failedSendDrafts.delete(rid);}}if(gate.replayToken)ExternalReplay.finish(rid,gate.replayToken,'completed');return true;
   }
@@ -4256,7 +4257,7 @@ const ExternalReplay=(()=>{
     const frontier=generationFrontier(frame),signature=JSON.stringify(frontier);
     if(gate.recoverySignature!==signature){gate.recoverySignature=signature;gate.recoveryAt=Date.now();return {pending:true,cleared:false,frame};}
     if(Date.now()-Number(gate.recoveryAt||0)<2000)return {pending:true,cleared:false,frame};
-    if(!deleteGenerationGateIfCurrent(rid,gate))return {pending:!!generationGates.get(rid),cleared:false,frame};
+    if(!deleteGenerationGateIfCurrent(rid,gate,frame))return {pending:!!generationGates.get(rid),cleared:false,frame};
     try{
       const W=typeof unsafeWindow!=='undefined'?unsafeWindow:window;
       WishDisplayDrain.begin(rid);
@@ -14407,7 +14408,7 @@ async function chooseAllFitItems(room, items, original, query='', options={}) {
       document.addEventListener('visibilitychange',()=>{if(!document.hidden){const rid=String(apiChatIdOf(state.currentRoom)||'');if(rid)expire(rid);}});
     }
     function hasMessage(room,id){const rid=String(apiChatIdOf(room)),record=records.get(rid);if(!record||!record.verifiedAt||record.scope!==scope(rid)||ExternalReplay.pending(rid))return null;return record.ids.has(String(id));}
-    return {hasMessage,begin,seed,read,invalidate,expire,warm,changed,install};
+    return {hasMessage,begin,seed,read,invalidate,expire,warm,changed,install,scope};
   })();
   async function observeFullRoomHistory(room,head=null,options){return WishHistory.read(room,head,options);}
   // 원문 찾기: the RP message a memory item's stored quote came from. Read-only, nothing is saved. The message id stored on a
@@ -16660,17 +16661,18 @@ function loreEntrySourceHashCached(entry) { const text = loreEntrySourceText(ent
 
   (typeof unsafeWindow!=='undefined'?unsafeWindow:window).addEventListener('wish:ai-settings-updated',()=>{allFitRankCache.clear();recallScoreStoreClear();});
 
-  function hybridRecallInputStamp(room){
+  function hybridRecallInputStamp(room,forReroll=false){
     // This is an exact comparison of inputs, not a guessed revision number.
     const p=room.pending;
     const itemValue=item=>[item.slotId,item.sourceSlotId,item.sourceKey,item.title,item.group,item.content,item.autoType];
     return JSON.stringify([WishPromptGuides.selectorStamp(),SecondaryRebuild.stamp(room),room.chatId,room._epoch,localRestoreEpoch,ExternalReplay.revision(apiChatIdOf(room)),
-      p?.sessionStartedAt,p?.armedAt,room.autoRecallContextText,room.slots,room.injectionPolicy,
+      p?.sessionStartedAt,p?.armedAt,forReroll?null:room.autoRecallContextText,room.slots,room.injectionPolicy,
       room.autoCharacterDetection,room.memoryBranchBlocked,room.autoLogRecallEnabled,
       room.autoLogRecentBlocks,room.autoLogRelatedBlocks,room.autoLogPinnedKeys,
       room.autoLogExcludedKeys,room.manualLogSelectedKeys,room.loreConfig,room.activeLorePackIds,
-      recallSelectionSettings(room),(p?.items||[]).filter(i=>!['log','lore'].includes(injectionCadenceKind(i))).map(itemValue),
-      (p?.quickRemovedItems||[]).map(itemValue),p?.quickIncludes,p?.cognitionOverrides,
+      recallSelectionSettings(room),forReroll?null:(p?.items||[]).filter(i=>!['log','lore'].includes(injectionCadenceKind(i))).map(itemValue),
+      (p?.quickRemovedItems||[]).map(itemValue),p?.quickIncludes,
+      forReroll?[p?.cognitionOverrides?.include||[],p?.cognitionOverrides?.exclude||[]]:p?.cognitionOverrides,
       // Card vectors are left out: they are made from the card text, so an index writing them (in any room) while a send ranks
       // never stops the send; it goes with the candidates it ranked.
       activeLorePacks(room).map(pack=>[pack.scopeId,pack.name,(pack.entries||[]).map(entry=>{const {embedding,...content}=entry;return content;})])]);
@@ -18454,6 +18456,124 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
   function nameDetectionText(room){const s=room?.pending?state.nameSceneByChatId.get(String(room.chatId))||'':'',q=String(room?.autoRecallContextText||'');return s?q+'\n\n'+s:q;}
   // (C) rooms whose last reconcile took the full-history step below (page memory, at most 8): only these are warmed by the tick.
   const fullHistoryWanted=new Set();
+  const lastRerollInjection = new WeakMap();
+
+  function rerollInjectionInputs(room) {
+    const p=room.pending;
+    return JSON.stringify([
+      hybridRecallInputStamp(room,true),WishHistory.scope(String(apiChatIdOf(room))),memoryBasis(room),room.timeline,
+      WishEconomy.stamp(room),rpMemoSettings(),allFitLimit(room),p?.cognitionStickySend,
+    ]);
+  }
+
+  async function rerollCognitionRevision(room) {
+    return await cogBridge()?.sourceRevision?.(String(apiChatIdOf(room))) ?? null;
+  }
+
+  function rerollUser(frame) {
+    return frame?.messages.find(m=>messageRoleOf(m)==='user'&&String(messageIdOf(m))===frame.latestUserId);
+  }
+
+  function rerollHistory(frame, user) {
+    const start=user?frame.messages.indexOf(user)+1:0;
+    return JSON.stringify(frame.messages.slice(start,start+12).map(m=>[
+      String(messageIdOf(m)),messageRoleOf(m),String(m.turnId||''),String(m.parentTurnId||''),
+      stripOurContextBlock(messageTextOf(m)).text.trimEnd(),
+    ]));
+  }
+
+  function rerollTargetMatches(saved, frame) {
+    const user=rerollUser(frame);
+    const carrier=frame.carrier;
+    return !!user&&!!carrier&&saved.userId===frame.latestUserId&&
+      saved.userText===normalizeLineBreaks(messageTextOf(user))&&saved.parentTurnId===String(user.parentTurnId||'')&&
+      saved.carrierId===String(messageIdOf(carrier))&&saved.originalText===messageOwnText(messageTextOf(carrier))&&
+      saved.history===rerollHistory(frame,user);
+  }
+
+  function captureRerollInjection(room, pending, frame, reason, inputs, cognitionRev, cadenceTurn) {
+    // The carrier of the next USER is the answer they continue, even when the
+    // pre-send injection had to be written to an older message.
+    const user=reason==='before-reroll'?rerollUser(frame):null;
+    if(reason==='before-reroll'&&!user)return null;
+    const fields=['items','selection','recallPlan','cognitionIncludedIds','cognitionPick'];
+    return {
+      room, inputs, cognitionRev, cadenceTurn, history:rerollHistory(frame,user),
+      contextBlock:pending.contextBlock, pendingFields:structuredClone(Object.fromEntries(fields.map(key=>[key,pending[key]]))),
+      carrierId:String(messageIdOf(user?frame.carrier:frame.latest)||''),
+      originalText:messageOwnText(messageTextOf(user?frame.carrier:frame.latest)),
+      ...(user?{userId:frame.latestUserId,userText:normalizeLineBreaks(messageTextOf(user)),parentTurnId:String(user.parentTurnId||'')}:{}),
+    };
+  }
+
+  function rememberRerollInjection(gate, frame) {
+    const saved=gate.rerollInjection,user=rerollUser(frame);
+    if(!saved||!user||!gate.sentAt)return;
+    const userText=normalizeLineBreaks(messageTextOf(user));
+    if(gate.kind==='send'&&(typeof gate.draft!=='string'||normalizeLineBreaks(gate.draft)!==userText))return;
+    const next=gate.kind==='send'
+      ?{...saved,userId:frame.latestUserId,userText,parentTurnId:String(user.parentTurnId||'')}
+      :saved;
+    if(rerollTargetMatches(next,frame))lastRerollInjection.set(saved.room,next);
+  }
+
+  async function reuseRerollInjection(room, p, frame, control) {
+    const saved=lastRerollInjection.get(room);
+    if(!saved||!p.verified||!p.contextBlock||p.lastSyncError||p.previousCarrierCleanup?.messageId||
+       p.cleanupCarrierMessageIds?.length||room.memoryBranchBlocked||!rerollTargetMatches(saved,frame)||
+       (typeof control?.input==='string'&&normalizeLineBreaks(control.input)!==saved.userText)||
+       pendingCadenceTurn(p,frame)!==saved.cadenceTurn)return null;
+    // Shared lore and cognition can be edited in another tab.
+    try{if(room.activeLorePackIds?.length)await loadLorePackCache(true);}
+    catch{return null;}
+    const valid=()=>room.pending===p&&rerollInjectionInputs(room)===saved.inputs;
+    if(!valid()||await rerollCognitionRevision(room).catch(()=>undefined)!==saved.cognitionRev)return null;
+    control?.assertActive?.();
+    const rid=apiChatIdOf(room),id=saved.carrierId;
+    const injected=buildInjectedMessage(saved.originalText,saved.contextBlock);
+    if(injected.length>allFitLimit(room)||carrierBodyBytes(injected)>APP.carrierByteBudget)return null;
+    const live=await fetchMessage(rid,id,{anyText:true}).catch(()=>null);
+    control?.assertActive?.();
+    if(!valid()||!live||messageRoleOf(live)!=='assistant')return null;
+    const raw=messageTextOf(live);
+    // Only replace an untouched original or the current verified Wish block.
+    if(messageOwnText(raw)!==saved.originalText||(
+      raw!==injected&&stripOurContextBlock(raw).found&&
+      (p.messageId!==id||raw!==buildInjectedMessage(p.originalText,p.contextBlock))
+    ))return null;
+    if(raw===injected&&p.messageId===id&&p.contextBlock===saved.contextBlock)
+      return {active:activePendingItems(p).length,unchanged:true,reusedReroll:saved};
+
+    const next={...p,...structuredClone(saved.pendingFields),messageId:id,originalText:saved.originalText,
+      contextBlock:saved.contextBlock,injectedChars:saved.contextBlock.length,originalChars:saved.originalText.length,
+      carrierChars:injected.length,carrierArmedAt:Date.now(),verified:false,verifiedAt:0,
+      baselineAssistantId:String(messageIdOf(frame.latest)||''),latestUserId:frame.latestUserId,
+      cadenceTurn:saved.cadenceTurn,nextCadenceTurn:pendingCadenceTurn(p,frame,true)};
+    if(p.messageId!==id){
+      delete next.carrierEncoding;
+      next.previousCarrierCleanup={messageId:p.messageId,originalText:p.originalText,contextBlock:p.contextBlock,
+        verified:p.verified,verifiedAt:p.verifiedAt};
+    }
+    repairPendingItemTurnAnchors(next.items,frame);
+    for(const item of next.items)item.usedTurns=countItemUserTurns(item,frame,next);
+    savePendingBackup(room.chatId,next);room.pending=next;await saveRoom(room);
+    let verification={verified:true,serverChars:raw.length};
+    try{
+      if(raw!==injected)verification=await patchMessage(rid,id,injected,raw,control);
+      if(!verification.verified)throw Error('이전 AI 주입을 서버에서 확인하지 못했습니다.');
+    }catch{return {rerollRefit:true};}
+    next.verified=true;next.verifiedAt=Date.now();next.serverChars=verification.serverChars;
+    if(verification.encoding)next.carrierEncoding=verification.encoding;
+    delete next.recallNeedsRefresh;
+    if(next.previousCarrierCleanup?.messageId){
+      try{await restorePendingCarriers(room,{previousCarrierCleanup:next.previousCarrierCleanup},id);delete next.previousCarrierCleanup;}
+      catch(error){console.warn('[Wish] 이전 주입 대상 정리를 다음 확인으로 미룹니다.',error);}
+    }
+    savePendingBackup(room.chatId,next);await saveRoom(room);sanitizeRenderedContextSoon();
+    scheduleMessageInjectionMagnifier(40);
+    return {active:activePendingItems(next).length,reusedReroll:saved};
+  }
+
   async function reconcileStableCarrier(room,reason='update',knownFrame=null,control=null) {
     control?.assertActive?.();
     if(reason==='poll'&&WishDisplayDrain.pending(apiChatIdOf(room)))return {deferred:true};
@@ -18501,6 +18621,11 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       for(const item of p.items||[]){item.turnStartUserId=frame.latestUserId;item.usedTurns=0;}
     }
     await validateMemoryBranch(room,frame);
+    if(reason==='before-reroll'&&!control?.skipRerollReuse){
+      const reused=await reuseRerollInjection(room,p,frame,control);
+      if(reused?.rerollRefit)return reconcileStableCarrier(room,reason,null,{...control,skipRerollReuse:true});
+      if(reused)return reused;
+    }
     const bridge=cogBridge();
     // 평상시 poll/응답 이동은 입력창 draft와 무관한 기본 인지 경계만 유지합니다.
     // 실제 USER 전송 직전에만 그 메시지를 관련성 검색어로 사용합니다.
@@ -18528,6 +18653,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     const cognitionScene=reason==='before-send'?sceneOf(frame.latest):reason==='before-reroll'?[sceneOf(frame.carrier),String(messageTextOf(frame.messages.find(m=>messageRoleOf(m)==='user'&&String(messageIdOf(m)||'')===frame.latestUserId))||'')].filter(x=>x.trim()).join('\n\n'):recentText;
     // A reroll writes each fact as the send it replaces did: it reads the sticky map that send read (cognitionStickySend).
     const cognitionStickyIn=reason==='before-reroll'&&p.cognitionStickySend?p.cognitionStickySend:(p.cognitionSticky||{});
+    const cognitionRev=sendReason?await rerollCognitionRevision(room).catch(()=>undefined):undefined;
     const cognition=await bridge?.getStableContext?.(apiChatIdOf(room),frame.stable,{useInput:reason==='before-send'||reason==='before-reroll',overrides:cognitionOverrides,fullFit:true,sceneText:cognitionScene,sticky:cognitionStickyIn});
     if((reason==='before-send'||reason==='before-reroll')&&(cognitionOverrides.include.length||cognitionOverrides.exclude.length))normalizePendingCognitionOverrides(p).usedAt=Date.now();
     // A cognition item the last send wrote shorter (required fit) keeps the stamp of the full text it came from (fitFrom).
@@ -18597,6 +18723,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     unrankedLogsRead=null;
     let memo=!refreshing?kept:memoOn.staleThreads||memoOn.awayPeople?rpMemoRead(room,memoOn,relationshipOpts.stage||''):null;
     let allFitCarrierRead=null,recallBranches=null;
+    const rerollInputs=sendReason&&cognitionRev!==undefined?rerollInjectionInputs(room):null;
     if(refreshing){
       WishRelationships.replacePending(room,relationshipOpts);
       // 전체 후보가 50k를 넘으면 AI 선별은 답변 완료 후 RecallPrefetch가 미리 합니다.
@@ -18788,7 +18915,9 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     savePendingBackup(room.chatId,next);await saveRoom(room);sanitizeRenderedContextSoon();
     scheduleMessageInjectionMagnifier(40);
     if(reason==='start')notify(latestId===newId?'AI 시작 메시지에 주입 확인됨 · 첫 답변부터 적용':'이전 AI에 주입 확인됨 · 최신 AI 제외 · USER 기준 유지','success',6000);
-    return {active:active.length,cleared:false,unchanged:raw===injected};
+    const rerollInjection=rerollInputs!==null&&rerollInputs===rerollInjectionInputs(room)
+      ?captureRerollInjection(room,next,frame,reason,rerollInputs,cognitionRev,cadenceTurn):null;
+    return {active:active.length,cleared:false,unchanged:raw===injected,rerollInjection};
   }
 
   function armInjection(room) {
@@ -20026,6 +20155,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     async invalidateRuntime(rid){rid=String(rid);contextInput.delete(rid);contextCache.delete(rid);passiveSendKinds.delete(rid);publishContext(rid,'','기록 새 기준 대기');},
     // Cognition runs go through U3 and are not tracked here, so the legacy isBusy() guards never block (unchanged).
     isBusy(){return false;},
+    async sourceRevision(rid){return Number((await readRoom(String(rid))).rev)||0;},
     async snapshotRaw(rid){ return clone(await readRoom(String(rid))); },
     async getView(rid,options={}){
       const value=await readRoom(String(rid)),ctx=cognitionContext(value,options?.useInput===false?'':undefined,options?.overrides||{});
@@ -20436,7 +20566,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       const eventMatchesLatest=!!hint.messageId&&hint.messageId===frontier.assistantId&&(!hint.hash||hint.hash===frontier.assistantHash);
       const oldBaseline=hint.messageId===String(baseline.assistantId||'')&&(!hint.hash||hint.hash===String(baseline.assistantHash||''));
       if(!eventMatchesLatest||oldBaseline||!generationFrontierCompleted(gate,frame)){scheduleRecovery(500);return;}
-      if(!deleteGenerationGateIfCurrent(rid,gate))return;
+      if(!deleteGenerationGateIfCurrent(rid,gate,frame))return;
       deliverAssistantCompletion(rid,raw,{generationEpoch:gate.epoch});
     }catch(error){console.warn('[Wish] 완료 이벤트 서버 대조 보류',error);scheduleRecovery(500);}
   }
@@ -20555,12 +20685,12 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       // 실제로 전송될 USER 문장을 먼저 넣어야 스마트 인지 선택이 오래된 draft가 아니라 이 메시지를 기준으로 합니다.
       if(typeof text==='string'){contextInput.set(rid,text.slice(-12000));state.recallDraftByApiChatId.set(rid,text.slice(-12000));}
       WishDisplayDrain.cancel(rid);
+      let prepared;
       if(!replay&&currentRoom?.pending){
         overrideUsedAt=Number(currentRoom.pending.cognitionOverrides?.usedAt||0);
         {const p=currentRoom.pending;stickyBefore={armedAt:Number(p.armedAt||0),session:Number(p.sessionStartedAt||0),sticky:p.cognitionSticky&&{...p.cognitionSticky},send:p.cognitionStickySend&&{...p.cognitionStickySend},branches:p.recallBranchesSend&&[...p.recallBranchesSend]};}
         const notice=createSendPreparationNotice(()=>!controller.signal.aborted&&rid===currentChat()&&sendRoute===state.routeEpoch&&sendRestore===localRestoreEpoch&&currentRoom===state.currentRoom);
-        let prepared;
-        try{prepared=await waitForWishOperation(withCarrierOperation(currentRoom,()=>{assertActive();return reconcileStableCarrier(currentRoom,parsed.event==='send'?'before-send':'before-reroll',null,{assertActive,onProgress:notice.stage});},{signal:controller.signal}),controller.signal);assertActive();}
+        try{prepared=await waitForWishOperation(withCarrierOperation(currentRoom,()=>{assertActive();return reconcileStableCarrier(currentRoom,parsed.event==='send'?'before-send':'before-reroll',null,{assertActive,onProgress:notice.stage,input:text});},{signal:controller.signal}),controller.signal);assertActive();}
         finally{notice.stop();}
         if(prepared?.deferred)throw new Error(prepared.trailingUser?'서버의 마지막 메시지가 답 없는 USER입니다. 다른 기기·탭에서 생성 중이 아니라면 크랙 화면에서 그 USER 메시지를 삭제하거나 크랙의 재시도 기능을 쓴 뒤 다시 보내 주세요. 보내기를 다시 누르면 서버 상태를 새로 확인합니다.':'서버에서 이전 생성 상태를 확인 중입니다. 잠시 뒤 다시 보내 주세요.');
         // The full history could not be read: the injection already on the server stays as it is and this message is sent;
@@ -20592,6 +20722,15 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
           assertActive();
         }
       }
+      if(prepared?.reusedReroll&&(!rerollTargetMatches(prepared.reusedReroll,baselineFrame)||
+         (stripOurContextBlock(messageTextOf(baselineFrame.carrier)).found&&
+          messageTextOf(baselineFrame.carrier)!==buildInjectedMessage(prepared.reusedReroll.originalText,prepared.reusedReroll.contextBlock))||
+         await rerollCognitionRevision(currentRoom).catch(()=>undefined)!==prepared.reusedReroll.cognitionRev||
+         !currentRoom.pending?.verified||currentRoom.pending.messageId!==prepared.reusedReroll.carrierId||
+         currentRoom.pending.contextBlock!==prepared.reusedReroll.contextBlock||
+         rerollInjectionInputs(currentRoom)!==prepared.reusedReroll.inputs))
+        throw Error('리롤 준비 중 USER 입력이나 주입 자료가 바뀌었습니다. 다시 누르면 최신 내용으로 검색합니다.');
+      assertActive();
       if(untrackedOk&&baselineFrame?.trailingUser)untracked=true;
       if(!untracked&&!replay&&baselineFrame.trailingUser)throw new Error('서버의 마지막 메시지가 답 없는 USER입니다. 다른 기기·탭에서 생성 중이 아니라면 크랙 화면에서 그 USER 메시지를 삭제하거나 크랙의 재시도 기능을 쓴 뒤 다시 보내 주세요. 보내기를 다시 누르면 서버 상태를 새로 확인합니다.');
       if(rid!==currentChat()||sendRoute!==state.routeEpoch||sendRestore!==localRestoreEpoch||currentRoom!==state.currentRoom)throw Error('방 전환으로 전송을 취소했습니다.');
@@ -20605,6 +20744,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
       passiveSendKinds.set(rid,parsed.event);
       const epoch=(sendEpoch.get(rid)||0)+1;sendEpoch.set(rid,epoch);
       const gate={token:crypto.randomUUID(),epoch,socket,kind:parsed.event,at:Date.now(),baseline:generationFrontier(baselineFrame),req:{ackId:(/^42(?:\/[^,]+,)?(\d*)\[/.exec(typeof data==='string'?data:'')||[])[1]||'',ids:Object.fromEntries(GATE_REQUEST_ID_KEYS.map(k=>[k,parsed.payload?.[k]??parsed.payload?.data?.[k]]).filter(([,v])=>(typeof v==='string'&&v)||typeof v==='number').map(([k,v])=>[k,String(v)]))},...(replay?{replayToken:replay.token,replayReady:false,replacementUserId:''}:{})};
+      gate.rerollInjection=prepared?.reusedReroll||prepared?.rerollInjection;
       if(untrackedOk)gate.autoOnly=true;
       recordSocketDiag({dir:'out',event:parsed.event,rid,ackId:gate.req.ackId,shape:socketPayloadShape(parsed.payload)});
       generationGates.set(rid,gate);scheduleRecovery(APP.activePollMs);
@@ -25422,7 +25562,7 @@ WUIAutoSave.install();
 (function () {
   'use strict';
 
-  const PATCH_VERSION = '0.2.20-hap-gpt';
+  const PATCH_VERSION = '0.2.21-hap-gpt';
   const SUPPORTED_CORE_MAJOR = 2;
   const VERIFIED_CORE_VERSION = '2.0.5';
   const BACKUP_ENGINE = 'native';
