@@ -1,8 +1,10 @@
-# 🪽🐡🪨 Wish RP Core HAP-gpt 0.2.21
+# 🪽🐡🪨 Wish RP Core HAP-gpt 0.2.22
 
 Wish Core 2.0.5와 HAP 기능에 `ChatGPT 구독` 공급자를 추가한 단일 userscript다. ChatGPT 구독 호출은 같은 기기에서 실행하는 GPT 브리지가 담당한다. Android Termux를 기본 설치 경로로 사용하며 Windows Git 실행도 지원한다.
 
-현재 userscript 배포 버전은 HAP-gpt 0.2.21이다. GPT 브리지는 별도 `main/gpt-bridge` 배포를 사용한다.
+현재 userscript 배포 버전은 HAP-gpt 0.2.22이다. GPT 브리지는 별도 `main/gpt-bridge` 배포를 사용한다.
+
+0.2.22는 서사 고리의 관련 인물에 내부 ID가 포함된 경우 해당 방에 기록된 이름으로 표시한다. 새 자동 정리나 재구축도 저장 전에 인물 참조를 이름으로 변환한다.
 
 0.2.21은 USER 입력·대화 갈래·기억·주입 설정이 그대로인 리롤에서 직전 주입 내용을 재사용한다. 조건이 다르면 기존 50,000자 기억 선별을 실행한다.
 
@@ -60,7 +62,7 @@ Firebase와 Google Drive 백업 복원 창 하단에 중복으로 붙던 기존 
 
 ## 1. HAP-gpt 설치
 
-[HAP-gpt 0.2.21 설치 파일](https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js)을 Tampermonkey로 연다.
+[HAP-gpt 0.2.22 설치 파일](https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js)을 Tampermonkey로 연다.
 
 설치 파일의 `@updateURL`과 `@downloadURL`도 위 공개 주소를 사용한다.
 

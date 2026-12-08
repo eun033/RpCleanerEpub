@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽🐡🪨 Wish RP Core HAP-gpt
 // @namespace    local.rp.context.manager.hap.gpt
-// @version      0.2.21
+// @version      0.2.22
 // @updateURL    https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @downloadURL  https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @description  HAP 0.0.9에 로컬 ChatGPT 구독 연결을 병렬 추가한 별도 userscript
@@ -262,7 +262,7 @@
   // extract request 112~130 s at 250~267 output tokens/s, the time set by the output tokens (max_tokens, reasoning included).
   // 600 s holds the setting's 65536-token ceiling at half that speed. Only this request uses it (callAiProvider).
   const AI_DEEPSEEK_THINKING_TIMEOUT_MS = 600000;
-  const HAP_GPT_CLIENT_VERSION = '0.2.21';
+  const HAP_GPT_CLIENT_VERSION = '0.2.22';
   // HAP-gpt local bridge client. OAuth tokens never enter this userscript.
   class WishChatGptSubscriptionClient {
     constructor({ connection, storageKey = 'wish-chatgpt-subscription-pending-v1', getValue = GM_getValue, setValue = GM_setValue, request = GM_xmlhttpRequest, lock = globalThis.navigator?.locks, statusRetryDelays = [250,750,1500,3000] } = {}) {
@@ -5405,6 +5405,26 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     const turnOf=v=>{const n=Number(v);return Number.isSafeInteger(n)&&n>0?n:0;};
     const dateOf=v=>{const kind=text(v?.kind);return {kind:DATE_KINDS.includes(kind)?kind:'unknown',display:text(v?.display)||UNKNOWN_DATE.display};};
     const namesOf=v=>[...new Set((Array.isArray(v)?v:typeof v==='string'?v.split(/[,;|、\n]/):[]).map(text).filter(Boolean))];
+    const personRef=/^(?:cg_[a-f0-9]{32}|NEW_PERSON_[a-z0-9_-]+)$/i;
+    function peopleByRef(actors=[],newRefs=new Map()){
+      const people=new Map(actors.filter(a=>a.name).map(a=>[a.id,a.name]));
+      for(const [ref,id] of newRefs)if(people.has(id))people.set(ref,people.get(id));
+      return people;
+    }
+    function participantNames(who,people){
+      return namesOf(namesOf(who).map(value=>{
+        const ref=canonicalNewRef(value);
+        return people.get(value)||(personRef.test(ref)?people.get(ref):value);
+      }));
+    }
+    const storedPeople=new WeakMap();
+    function rememberPeople(room,actors){
+      if(room&&actors)storedPeople.set(room,actors);
+    }
+    function actorsForRoom(room){
+      const view=state.v2Cognition;
+      return storedPeople.get(room)||(view?.id===String(apiChatIdOf(room))?view.actors:undefined);
+    }
     const endOf=(v,withMessage)=>({type:text(v.type),how:text(v.how),date:dateOf(v.date),evidence:text(v.evidence),...(withMessage?{messageId:text(v.messageId)}:{}),turn:turnOf(v.turn)});
     const list=room=>Array.isArray(room?.threads)?room.threads:[];
     const kindLabel=kind=>KIND_LABEL[kind]||KIND_LABEL.other;
@@ -5502,9 +5522,9 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     }
     // Request input: every open item (switched-off ones too, or the AI would open them again) under position refs thread_0…,
     // and the most recently closed ones by title. Deterministic: 절약 모드 compares a fresh inventory with the request's.
-    function requestInput(room){
-      const open=list(room).filter(t=>t.status!=='closed'),closed=list(room).filter(t=>t.status==='closed');
-      return {threads:open.map((t,i)=>({id:'thread_'+i,kind:t.kind,title:t.title,detail:t.detail,who:[...t.who],due:t.due,date:{...(t.opened?.date||UNKNOWN_DATE)},manual:t.origin==='manual'})),
+    function requestInput(room,actors){
+      const open=list(room).filter(t=>t.status!=='closed'),closed=list(room).filter(t=>t.status==='closed'),people=peopleByRef(actors);
+      return {threads:open.map((t,i)=>({id:'thread_'+i,kind:t.kind,title:t.title,detail:t.detail,who:participantNames(t.who,people),due:t.due,date:{...(t.opened?.date||UNKNOWN_DATE)},manual:t.origin==='manual'})),
         threadIds:open.map(t=>t.id),
         threadClosedIndex:closed.map((t,i)=>({t,i})).sort((a,b)=>(b.t.closed?.turn||0)-(a.t.closed?.turn||0)||b.i-a.i).slice(0,CLOSED_INDEX_MAX)
           .map(({t})=>({title:t.title,kind:t.kind,type:t.closed.type,date:t.closed.date?.display||UNKNOWN_DATE.display}))};
@@ -5516,6 +5536,7 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     function applyDelta(stored,db,delta,ctx={}){
       const list=[...normalizeLoose(stored)],notices=[],left=[],ids=Array.isArray(db?.threadIds)?db.threadIds:[],turn=turnOf(ctx.turn),messageId=text(ctx.messageId);
       const upserts=Array.isArray(delta?.upsert)?delta.upsert:[],closes=Array.isArray(delta?.close)?delta.close:[];
+      const people=peopleByRef(ctx.actors,ctx.newRefs);
       const skip=message=>{notices.push(message);left.push(message);},refOf=row=>text(row?.ref),nref=row=>String(canonicalNewRef(refOf(row))),isNew=row=>nref(row).startsWith('NEW_THREAD_');
       const at=row=>{const m=refOf(row).match(/^thread[\s_-]*(\d+)$/i),id=m?ids[Number(m[1])]:undefined;return id===undefined?-1:list.findIndex(t=>t.id===id);};
       const content=t=>JSON.stringify([t.kind,t.title,t.detail,t.who,t.due]);
@@ -5532,7 +5553,7 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
           const open=list.filter(t=>t.status!=='closed');
           if(open.some(t=>key(t)===key({kind:row.kind,title})))continue; // already open: nothing is lost
           if(open.length>=OPEN_MAX){skip('열린 서사 고리가 '+OPEN_MAX+'개라 새 서사 고리를 열지 않았습니다: '+title);continue;}
-          list.push({id:'th_'+crypto.randomUUID(),kind:row.kind,title,detail:text(row.detail),who:namesOf(row.who),due:text(row.due),status:'open',origin:'auto',enabled:true,
+          list.push({id:'th_'+crypto.randomUUID(),kind:row.kind,title,detail:text(row.detail),who:participantNames(row.who,people),due:text(row.due),status:'open',origin:'auto',enabled:true,
             opened:{date:dateOf(row.date),evidence:text(row.evidence),messageId,turn},closed:null,updatedTurn:turn});
           opened++;continue;
         }
@@ -5541,7 +5562,7 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
         const t=list[i];
         if(edited.has(t.id)){skip('같은 서사 고리 REF를 두 줄에 써서 뒤의 줄은 건너뛰었습니다: '+ref);continue;}
         edited.add(t.id);
-        const who=namesOf(row.who),next={...t,kind:row.kind,title:title||t.title,detail:text(row.detail)||t.detail,who:who.length?who:t.who,due:text(row.due)||t.due};
+        const who=participantNames(row.who,people),next={...t,kind:row.kind,title:title||t.title,detail:text(row.detail)||t.detail,who:who.length?who:t.who,due:text(row.due)||t.due};
         if(content(next)===content(t))continue;
         if(t.origin==='manual'){skip('직접 관리하는 서사 고리는 AI가 고치지 않습니다: '+t.title);continue;}
         list[i]={...next,updatedTurn:turn};changedIds.add(t.id);updated++;
@@ -5603,7 +5624,8 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     // leaves a close suggestion. A closed row without its ending (type, how and evidence) comes in open. A row that matches an
     // earlier AI row keeps its id, switch and opening turn (carry). `turn` is the clock at import, so the per-turn list counts
     // "about 300 turns unchanged" from now.
-    function fromSnapshot(rows,{previous,turn=0}={}){
+    function fromSnapshot(rows,{previous,turn=0,actors}={}){
+      const people=peopleByRef(actors);
       const kept=(keepForRebuild(previous)||[]).map(t=>({...t})),mine=new Map(),seen=new Set(),out=[],notices=[],now=turnOf(turn);
       for(const t of kept){const k=key(t);if(!mine.has(k)||mine.get(k).status==='closed')mine.set(k,t);} // an open user row takes the suggestion
       let open=kept.filter(t=>t.status!=='closed').length,untitled=0;
@@ -5623,7 +5645,7 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
         if(!closed&&open>=OPEN_MAX){notices.push('열린 서사 고리가 '+OPEN_MAX+'개라 새 서사 고리를 열지 않았습니다: '+title);continue;}
         if(!closed)open++;
         const opened=isObj(row.opened)?row.opened:{};
-        out.push({id:'th_'+crypto.randomUUID(),kind,title,detail:text(row.detail),who:namesOf(row.who),due:text(row.due),status:closed?'closed':'open',origin:'auto',enabled:true,
+        out.push({id:'th_'+crypto.randomUUID(),kind,title,detail:text(row.detail),who:participantNames(row.who,people),due:text(row.due),status:closed?'closed':'open',origin:'auto',enabled:true,
           opened:{date:dateOf(opened.date),evidence:text(opened.evidence),messageId:'',turn:0},closed:closed?{...ending,messageId:'',turn:0}:null,updatedTurn:now});
       }
       if(untitled)notices.push('제목이 빈 서사 고리 '+untitled+'개는 가져오지 않았습니다.');
@@ -5673,12 +5695,12 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
       const now=clock(room),flat=v=>String(v??'').replace(/\s+/g,' ').trim();
       // A cut never splits a surrogate pair: the carrier PATCH is accepted only when the server echoes the exact text.
       const cut=(v,n)=>{if(v.length<=n)return v;let s=v.slice(0,n-1);if(/[\ud800-\udbff]$/.test(s))s=s.slice(0,-1);return s.trimEnd()+'…';};
-      const live=normalizeLoose(room?.threads).filter(t=>t.status!=='closed'&&flat(t.title)),off=live.filter(t=>t.enabled===false).length;
+      const live=normalizeLoose(room?.threads).filter(t=>t.status!=='closed'&&flat(t.title)),off=live.filter(t=>t.enabled===false).length,peopleById=peopleByRef(actorsForRoom(room));
       const rows=live.filter(t=>t.enabled!==false).map((t,i)=>{
         const head='- '+kindLabel(t.kind)+': '+cut(flat(t.title),TITLE_CHARS),touched=t.updatedTurn||t.opened.turn;
         let full=head;
         if(FULL_KINDS.has(t.kind)){
-          const who=t.who.map(flat).filter(Boolean),people=t.kind==='promise'&&who.length>1?who[0]+'→'+who.slice(1).join('·'):who.join('·');
+          const who=participantNames(t.who,peopleById).map(flat).filter(Boolean),people=t.kind==='promise'&&who.length>1?who[0]+'→'+who.slice(1).join('·'):who.join('·');
           const detail=flat(t.detail),mark=detail.match(/^.*지금[ ]?[:：]/)||detail.match(/^.*현재[ ]?[:：]/),status=(mark&&detail.slice(mark[0].length).trim())||detail,due=flat(t.due);
           full=head+(people?' ('+people+')':'')+(due?' · '+due:'')+(status?' · '+(status.length>STATUS_CHARS&&cutAtSentenceEnd(status,STATUS_CHARS-1)||cut(status,STATUS_CHARS)):'');
         }
@@ -5705,18 +5727,18 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     // Open rows: most recently changed first, then title. Closed rows: most recently closed first, later rows first on a tie.
     const VIEW=new WeakMap();
     function view(room){
-      const stored=normalizeLoose(room?.threads),now=clock(room),hit=VIEW.get(stored);
-      if(hit&&hit.now===now)return hit.out;
-      const inj=injection(room),modes=new Map(inj.rows.map(r=>[r.id,r.mode])),open=[],closed=[];
+      const stored=normalizeLoose(room?.threads),now=clock(room),actors=actorsForRoom(room),hit=VIEW.get(stored);
+      if(hit&&hit.now===now&&hit.actors===actors)return hit.out;
+      const inj=injection(room),modes=new Map(inj.rows.map(r=>[r.id,r.mode])),people=peopleByRef(actors),open=[],closed=[];
       stored.forEach((t,i)=>{
         const done=t.status==='closed';
-        (done?closed:open).push({i,row:{...t,kindLabel:kindLabel(t.kind),closeWord:done?closeWord(t.kind,t.closed.type):'',
+        (done?closed:open).push({i,row:{...t,who:participantNames(t.who,people),kindLabel:kindLabel(t.kind),closeWord:done?closeWord(t.kind,t.closed.type):'',
           ageTurns:done||!t.opened.turn||!now?null:Math.max(0,now-t.opened.turn),mode:done?'':t.enabled===false?'off':modes.get(t.id)||''}});
       });
       open.sort((a,b)=>b.row.updatedTurn-a.row.updatedTurn||a.row.title.localeCompare(b.row.title,'ko'));
       closed.sort((a,b)=>(b.row.closed.turn-a.row.closed.turn)||b.i-a.i);
       const out={open:open.length,closed:closed.length,listChars:inj.text.length,cap:INJECT_CHARS,rows:[...open,...closed].map(x=>x.row)};
-      VIEW.set(stored,{now,out});return out;
+      VIEW.set(stored,{now,actors,out});return out;
     }
     // Panel edits. Every write goes clone → save → assign under the room's AI lock (a running 함께 정리 finishes first), then
     // the pending list is rebuilt and the carrier synced, the same way as relationship edits.
@@ -5747,9 +5769,10 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
     const releasable=t=>!!t&&t.origin==='manual'&&t.status!=='closed'&&!!t.opened?.evidence&&!t.suggestClose;
     const release=id=>releasable(live(id))?edit(id,t=>{if(!releasable(t))return t;const v={...t,origin:'auto'};delete v.suggestClose;return v;}):(WUI.paint(),false);
     function open(id){
-      const old=id?live(id):null;if(id&&!old)throw Error(GONE);
-      return WUI.openSheet('eThread',{ref:old?.id,isNew:!old,manual:old?.origin==='manual',chatId:String(state.currentRoom?.chatId||''),baseline:{record:old?structuredClone(old):null},
-        draft:old?{kind:old.kind,title:old.title,detail:old.detail,who:old.who.join(', '),due:old.due,enabled:old.enabled!==false}:{kind:'promise',title:'',detail:'',who:'',due:'',enabled:true}});
+      const room=state.currentRoom,old=id?live(id):null;if(id&&!old)throw Error(GONE);
+      const who=old?participantNames(old.who,peopleByRef(actorsForRoom(room))):[];
+      return WUI.openSheet('eThread',{ref:old?.id,isNew:!old,manual:old?.origin==='manual',chatId:String(room?.chatId||''),baseline:{record:old?structuredClone(old):null,who},
+        draft:old?{kind:old.kind,title:old.title,detail:old.detail,who:who.join(', '),due:old.due,enabled:old.enabled!==false}:{kind:'promise',title:'',detail:'',who:'',due:'',enabled:true}});
     }
     function openClose(id,{fromSuggestion=false}={}){
       const t=live(id),s=fromSuggestion?t?.suggestClose:null;if(!t||t.status==='closed'||(fromSuggestion&&!s))throw Error(GONE);
@@ -5777,14 +5800,16 @@ function open(id){const room=state.currentRoom,old=normalize(room.relationships)
         }
         const value={kind:KINDS.includes(x.kind)?x.kind:'other',title,detail:text(x.detail),who:namesOf(String(x.who??'').replace(/→/g,',')),due:text(x.due)};
         if(i<0){rows.push({id:'th_'+crypto.randomUUID(),...value,status:'open',origin:'manual',enabled:x.enabled!==false,opened:{date:{...UNKNOWN_DATE},evidence:'',messageId:'',turn:now},closed:null,updatedTurn:now});return rows;}
-        const t=rows[i],same=JSON.stringify([t.kind,t.title,t.detail,t.who,t.due])===JSON.stringify([value.kind,value.title,value.detail,value.who,value.due]);
+        const t=rows[i];
+        if(JSON.stringify(value.who)===JSON.stringify(d.baseline?.who))value.who=t.who;
+        const same=JSON.stringify([t.kind,t.title,t.detail,t.who,t.due])===JSON.stringify([value.kind,value.title,value.detail,value.who,value.due]);
         rows[i]={...t,...value,origin:same?t.origin:'manual',enabled:x.enabled!==false,updatedTurn:same?t.updatedTurn:now};return rows;
       });
     }
     return {KINDS,FULL_KINDS,CLOSE_TYPES,DATE_KINDS,UNKNOWN_DATE,KIND_ALIAS,CLOSE_ALIAS,STATUS_ALIAS,INJECT_CHARS,SHRINK_CAPS,STALE_TURNS,STATUS_CHARS,TITLE_CHARS,CLOSED_INDEX_MAX,OPEN_MAX,CLOSED_KEEP,MEMO,RULES,DELTA_SCHEMA,TXT_ROW_SCHEMA,
       MISSING,list,kindLabel,closeWord,closeTypes,key,userCount,clock,normalizeLoose,validateStored,prune,assign,guide,requestInput,applyDelta,
       keepForRebuild,keepStored,manualReference,prepareSnapshotRows,isolateSnapshot,fromSnapshot,settleRebuild,injection,
-      view,open,openClose,save,reopen,toggle,dismiss,remove,releasable,release};
+      view,rememberPeople,open,openClose,save,reopen,toggle,dismiss,remove,releasable,release};
   })();
 
   // 연표 (room.timeline): one card per turning point of the story, in story order (= array order). Cards come from the 함께 정리
@@ -7221,7 +7246,7 @@ function wishApplyReferencesDelta(db,data,skip=null){if(!data||!Array.isArray(da
         knows:cog.actors.filter(a=>WishKnow.of(cog.state,a.id,f.id)==='aware').map(a=>a.id),
         doesNotKnow:cog.actors.filter(a=>WishKnow.of(cog.state,a.id,f.id)==='unaware').map(a=>a.id),
         ...Object.fromEntries(WishKnow.DETAIL_KINDS.map(k=>[k,cog.actors.filter(a=>WishKnow.of(cog.state,a.id,f.id)===k).map(a=>WishKnow.NOTE_KEY[k]?{who:a.id,[WishKnow.NOTE_KEY[k]]:WishKnow.note(cog.state,a.id,f.id)}:a.id)]))})),
-      ...WishThreads.requestInput(room),...WishTimeline.requestInput(room)};
+      ...WishThreads.requestInput(room,cog.actors),...WishTimeline.requestInput(room)};
   }
   // clean: the same turns as the AI reads them (wishCleanTurnText). Which turns go in is always decided on the text as read.
   function continuityReference(list,range,clean=false) {
@@ -7938,7 +7963,7 @@ function applyObserveRows(cog,speech,data,rp,cutoff,relationshipRows=[],relation
     next.scan={at:Date.now(),scope:'unified',latest:cutoff,requests:1};
     next.scanJob=null;next.analysisPaused=false;next.rev=(cog.rev||0)+1;next.updated=Date.now();
     const relationships=WishRelationships.apply(relationshipRows,data.relationship_upsert||[],ref=>next.actors.find(a=>a.id===actor(ref)),rp,{...relationshipOptions,cutoff,fix:fx});
-    return {cog:next,speech:relations,relationships,preservedSpeech,preservedAliases};
+    return {cog:next,speech:relations,relationships,preservedSpeech,preservedAliases,personRefs:people};
   }
   // Ref slips that need no guessing, fixed in place on the staged copy: NEW_* label spelling; an events.additions label that
   // could not point at a stored event, or a NEW_EVENT label used twice (the label of a new event is thrown away on save);
@@ -8061,8 +8086,6 @@ function applyObserveRows(cog,speech,data,rp,cutoff,relationshipRows=[],relation
       const logBlocks=parseDatedLogBlocks(next.slots.find(s=>s.id==='logSummary')?.content||'');
       wishApplyEventDelta(db,m.events,wishTurnText(p.mem),{headingOf:id=>/^event_\d+$/.test(id)?logBlocks[Number(id.slice(6))]?.heading||'':'',skip:text=>{notices.push(text);fx.left.push(text);},fail:strict.events?text=>{throw Error(text);}:text=>{notices.push(text);fx.left.push(text);slipped.push({message:text,code:''});}});wishApplyStateSnapshot(db,m.state,wishTurnText(p.mem),strict.state?null:slip);
       wishApplyReferencesDelta(db,m.references,slip);
-      const th=WishThreads.applyDelta(next.threads,req.db,m.threads,{turn:Number(req.threadTurn)||0,messageId:String(p.mem.at(-1).assistantId||'')});
-      if(th.changed)WishThreads.assign(next,th.threads);notices.push(...th.notices);fx.left.push(...th.left);threadLine=th.line;
       const tl=WishTimeline.applyDelta(next.timeline,req.db,m.timeline,{turn:Number(req.threadTurn)||0});if(tl.changed)WishTimeline.assign(next,tl.timeline);timelineLine=tl.line;
       if(JSON.stringify(db.stateSections)!==JSON.stringify(req.db.stateSections))next.slots.find(s=>s.id==='currentState').content=buildCurrentStateText(db.stateSections);
       WishMemorySafety.preserve(next,req.db.events,db.events);
@@ -8093,14 +8116,22 @@ function applyObserveRows(cog,speech,data,rp,cutoff,relationshipRows=[],relation
       next.unified.memoryCursor=p.mem.at(-1).key;next.autoMemory.lastProcessedMessageId=cutoff;next.autoMemory.committedTurns=0;next.autoMemory.lastRunAt=Date.now();next.autoMemory.lastError='';
       next.aiAppliedContent={currentState:aiHashTiny(next.slots.find(s=>s.id==='currentState').content),logSummary:aiHashTiny(next.slots.find(s=>s.id==='logSummary').content)};
     }
+    let personRefs;
     if(p.observe) {
       // 인지 off: the answer has no fact rows to hold back, and the correction notices of the request stay as they are.
       const guarded=req.areas?.observe&&!req.areas.observe.facts?{observe:data.observe,notices:[]}:WishMemorySafety.filterFactCorrections(req,data.observe);data.observe=guarded.observe;notices.push(...guarded.notices);
       if(req.relationshipRange?.guarded&&!req.relationshipRange.indices.length&&Array.isArray(data.observe?.relationship_upsert)&&data.observe.relationship_upsert.length){const n=data.observe.relationship_upsert.length;data.observe.relationship_upsert=[];notices.push(`관계 전용 재구축 뒤 새로 반영할 RP가 없어, AI가 낸 관계 변경 ${n}건을 적용하지 않았습니다(재구축 이전 턴 재처리 방지).`);}
       const out=applyObserve(cog,room.speechRelations,data.observe,wishTurnText(p.obs),p.obs.at(-1).assistantId,room.relationships,{sourceRows:req.relationshipRange?.rows||p.obs,allowedPairs:new Set(req.relationshipPairs||[]),notices,held:heldAdds,cogHeld:cogHeldAdds,hold:req.holdContext||{bundle:'unified'},fix:fx,storedSpeech:req.storedSpeech,correct:guarded.bodyOnly});
       const settled=guarded.settled?.(cogHeldAdds,out.cog)||[];if(settled.length)notices.splice(0,notices.length,...notices.filter(n=>!settled.includes(n)));
-      newCog=out.cog;next.speechRelations=normalizeSpeechRelations(out.speech);next.relationships=out.relationships;if(req.relationshipRange?.complete)next.relationshipBaseline=null;next.relationshipRevision=(Number(room.relationshipRevision)||0)+1;next.unified.observeCursor=p.obs.at(-1).key;
+      newCog=out.cog;personRefs=out.personRefs;next.speechRelations=normalizeSpeechRelations(out.speech);next.relationships=out.relationships;if(req.relationshipRange?.complete)next.relationshipBaseline=null;next.relationshipRevision=(Number(room.relationshipRevision)||0)+1;next.unified.observeCursor=p.obs.at(-1).key;
       preservationNotice=[out.preservedSpeech?'빈 응답의 기존 호칭·말투 '+out.preservedSpeech+'방향 유지':'',out.preservedAliases?'미언급 별칭 '+out.preservedAliases+'인물 유지':''].filter(Boolean).join(' · ');
+    }
+    if(p.memory){
+      const th=WishThreads.applyDelta(next.threads,req.db,data.memory.threads,{
+        turn:Number(req.threadTurn)||0,messageId:String(p.mem.at(-1).assistantId||''),
+        actors:(newCog||cog).actors,newRefs:personRefs,
+      });
+      if(th.changed)WishThreads.assign(next,th.threads);notices.push(...th.notices);fx.left.push(...th.left);threadLine=th.line;
     }
     next.unified.lastError='';next.unified.status=(p.memory&&p.observe?'기억·인물 통합':p.memory?'기억':'인물')+' 정리 완료 · 1회 호출'+(req.eventScope?' · 사건 '+req.eventScope.body_count+'/'+req.eventScope.total_count+'개 참고'+(!req.eventScope.index_complete?' (목차 일부)':''):'')+(preservationNotice?' · '+preservationNotice+' (해제·정정은 해당 편집창에서 확인)':'');next.unified.lastRunAt=Date.now();
     // One result line: re-typing is only counted; what was left out is named in the notices (one 주의 row after commit).
@@ -9578,7 +9609,7 @@ references는 다음 RP 본문에 그 낱말이 나오면 다시 불려 오는 �
     const result=WishRelationships.rebuild(oldRows,incoming,relationResolver(staged.cog),s.messages||s.rows,r.relationships);
     staged.room.relationships=WishRelationships.carry(r.relationships,result.rows);staged.relationshipCoverage=result.covered;staged.room.relationshipRevision=(Number(r.relationshipRevision)||0)+1;
     // 서사 고리: a v3 file's list replaces the AI rows (the user's own rows stay); an older file leaves 서사 고리 as stored.
-    if(data.version>=3){const t=WishThreads.fromSnapshot(data.threads,{previous:r.threads,turn:WishThreads.userCount(s.rows.flatMap(x=>x.relationshipSourceMessages||[]))});WishThreads.assign(staged.room,t.threads);notices.push(...t.notices);}
+    if(data.version>=3){const t=WishThreads.fromSnapshot(data.threads,{previous:r.threads,actors:staged.cog.actors,turn:WishThreads.userCount(s.rows.flatMap(x=>x.relationshipSourceMessages||[]))});WishThreads.assign(staged.room,t.threads);notices.push(...t.notices);}
     else{WishThreads.keepStored(staged.room,r.threads);if(WishThreads.list(r).length)notices.push('이 JSON에는 서사 고리 목록이 없어 지금 서사 고리는 그대로 두었습니다.');}
     // 연표: a v4 file's list replaces the AI cards (the user's cards stay); an older file leaves the 연표 as stored, quietly. Boundaries
     // the file did not keep are one notice line (A-4).
@@ -17034,7 +17065,7 @@ function loreEntrySourceHashCached(entry) { const text = loreEntrySourceText(ent
       req.holdContext={bundle:'import-people',jobCreatedAt:nowIso(),segmentIndex:null,segmentCount:null};req.storedSpeech=(r.speechRelations||[]).filter(x=>x.source==='unified-ai');
       const out=R31.joinStage(d,U3.stage(d.room,d.cog,d.packs,p,req,payload));out.packs=clone(ps);out.room.loreAutomation=clone(r.loreAutomation);
       // 서사 고리: a v2 memory file's list replaces the AI rows (the user's own rows stay); a v1 file leaves 서사 고리 as stored.
-      if(scope==='memory'&&data.version>=2){const t=WishThreads.fromSnapshot(data.threads,{previous:r.threads,turn:WishThreads.userCount(s.rows.flatMap(x=>x.relationshipSourceMessages||[]))});WishThreads.assign(out.room,t.threads);notices.push(...t.notices);}
+      if(scope==='memory'&&data.version>=2){const t=WishThreads.fromSnapshot(data.threads,{previous:r.threads,actors:out.cog.actors,turn:WishThreads.userCount(s.rows.flatMap(x=>x.relationshipSourceMessages||[]))});WishThreads.assign(out.room,t.threads);notices.push(...t.notices);}
       else if(scope==='memory'){WishThreads.keepStored(out.room,r.threads);if(WishThreads.list(r).length)notices.push('이 JSON에는 서사 고리 목록이 없어 지금 서사 고리는 그대로 두었습니다.');}
       // 연표: a v3 memory file's list replaces the AI cards (the user's cards stay), as a full v4 file's does; an older file leaves the
       // 연표 as stored, quietly. Boundaries the file did not keep are one notice line.
@@ -18603,7 +18634,7 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     // Idle re-verify: fingerprint of everything this poll can change, so an unchanged result skips rewriting the room.
     const volatile=new Set(['verifiedAt','carrierArmedAt','serverChars','observedHead']),pollState=x=>JSON.stringify([x,room.memoryBranchBlocked,room.autoRecallContextText,Object.keys(room.aiSourceManifests||{}),Object.keys(room.aiUpdateCursors||{}),Object.keys(room.aiAppliedContent||{}),room.autoMemory?.lastError],(k,v)=>volatile.has(k)?undefined:v),pollPrint=reason==='poll'?pollState(p):'',pollRev=room._rev;
     // WishHistory verifies overlap and bounds cache age; do not bypass it with a stale frame.
-    const cognitionIds=await cogBridge()?.sourceIds?.(rid)||[];
+    const cognitionIds=await cogBridge()?.sourceIds?.(rid,room)||[];
     // item뿐 아니라 pending/cadence/빠른 제외 항목의 USER anchor도 전체조회 판단에 포함합니다.
     const needed=pendingTurnAnchorIds(p);
     fullHistoryWanted.delete(rid);if(cognitionIds.some(id=>!frame.stable.some(m=>String(messageIdOf(m))===id)) || needed.some(id=>!frame.userIds.includes(id)) || Object.values(room.aiSourceManifests||{}).some(list=>list.some(x=>!frame.stable.some(m=>String(messageIdOf(m))===x.id))) || Object.values(room.aiUpdateCursors||{}).some(c=>c.messageId&&!frame.stable.some(m=>String(messageIdOf(m))===c.messageId)))
@@ -20138,7 +20169,11 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     async markStable(rid,newestFirst){markContextWaiting(rid,stableContextSafe(await readRoom(String(rid)),newestFirst));},
     getContextSync(rid,stable=false){if(stable&&contextWaiting.has(String(rid)))return null;const cached=contextCache.get(String(rid));return cached&&String(cached.expressionStamp||'')===SecondaryRebuild.apiStamp(rid)?cached:null;},
     async getRoom(rid){return readRoom(String(rid));},
-    async sourceIds(rid){return (await readRoom(String(rid))).sourceManifest?.map(x=>x.id)||[];},
+    async sourceIds(rid,room){
+      const value=await readRoom(String(rid));
+      WishThreads.rememberPeople(room,value.actors);
+      return value.sourceManifest?.map(x=>x.id)||[];
+    },
     async getStableContext(rid,newestFirst,options={}){
       if(ExternalReplay.pending(rid))return contextCache.get(String(rid))||null;
       const value=await readRoom(String(rid));
@@ -20158,7 +20193,9 @@ async function convertTextToLoreEntries(sourceText) {return await WLOG.run("텍�
     async sourceRevision(rid){return Number((await readRoom(String(rid))).rev)||0;},
     async snapshotRaw(rid){ return clone(await readRoom(String(rid))); },
     async getView(rid,options={}){
-      const value=await readRoom(String(rid)),ctx=cognitionContext(value,options?.useInput===false?'':undefined,options?.overrides||{});
+      const room=state.currentRoom,epoch=localRestoreEpoch,value=await readRoom(String(rid));
+      if(room===state.currentRoom&&epoch===localRestoreEpoch&&String(apiChatIdOf(room))===String(rid))WishThreads.rememberPeople(room,value.actors);
+      const ctx=cognitionContext(value,options?.useInput===false?'':undefined,options?.overrides||{});
       // 골라서 without an armed injection: the panel shows which facts would go in full or as one line (no sticky). Like 'start'
       // it reads the recent messages as the scene: from the panel's last read of the conversation, else the text the recall kept.
       const live=String(apiChatIdOf(state.currentRoom)||'')===String(rid)?state.currentRoom:null,frame=live&&WUITurnSnapshots.get(live)?.frame,draft=options?.useInput===false?'':(contextInput.get(String(rid))||'');
@@ -25562,7 +25599,7 @@ WUIAutoSave.install();
 (function () {
   'use strict';
 
-  const PATCH_VERSION = '0.2.21-hap-gpt';
+  const PATCH_VERSION = '0.2.22-hap-gpt';
   const SUPPORTED_CORE_MAJOR = 2;
   const VERIFIED_CORE_VERSION = '2.0.5';
   const BACKUP_ENGINE = 'native';
