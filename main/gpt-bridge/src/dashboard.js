@@ -268,7 +268,7 @@ function renderJobs(){
       statusCell.className='status-column';const status=document.createElement('span');status.className='job-status chip '+(job.status==='completed'?'success':['queued','running','blocked_budget'].includes(job.status)?'warning':'error');
       status.title=statusLabel(job.status,job.error_code);status.append(document.createTextNode(status.title));statusCell.append(status);
       timeCell.className='time-column';const time=document.createElement('time');time.textContent=jobTime(job.created_at);if(job.created_at)time.dateTime=new Date(job.created_at).toISOString();time.title=formatDateTime(job.created_at);time.setAttribute('aria-label',time.title);timeCell.append(time);
-      if(['queued','running','blocked_budget'].includes(job.status)){
+      if(job.status==='queued'||job.status==='running'){
         const cancel=document.createElement('button');
         cancel.type='button';
         cancel.className='btn danger cancel-job';
