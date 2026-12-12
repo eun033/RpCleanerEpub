@@ -7,8 +7,34 @@ export const AUTH='https://auth.openai.com';
 export const API='https://api.openai.com/v1';
 export const SCOPE='openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 const REASONING_EFFORTS=Object.freeze(['low','medium','high','xhigh','max']);
+const ALLOWED_EFFORTS=new Set(['none',...REASONING_EFFORTS]);
+const CHECKLIST_URL='https://developers.openai.com/api/docs/guides/deployment-checklist.md';
+
+function checklistEfforts(markdown){
+  const result=new Map();
+  // Only accept explicit support statements in the Responses effort section.
+  const section=markdown.split(/^## Set up `reasoning\.effort`\s*$/m)[1]?.split(/^## /m,1)[0];
+  const paragraph=section?.split(/\n\s*\n/).find(text=>text.trimStart().startsWith('In Responses, '));
+  if(!paragraph)return result;
+  const statements=paragraph.trim().replace(/\s+/g,' ').slice('In Responses, '.length).split(/\. +|\.$/);
+  for(const statement of statements){
+    const match=statement.match(/^(GPT-.+?) (also )?supports? (.+)$/);
+    if(!match)break;
+    const names=match[1].split(/, (?:and )?| and /);
+    const levels=match[3].split(/, (?:and )?| and /).map(token=>token.match(/^`([a-z]+)`$/)?.[1]);
+    if(!names.every(name=>/^GPT-\d+(?:\.\d+)?(?: [A-Za-z][A-Za-z0-9-]*)?$/.test(name))||!levels.every(level=>ALLOWED_EFFORTS.has(level)))continue;
+    for(const name of names){
+      const slug=name.toLowerCase().replace(' ','-');
+      if(match[2]&&!result.has(slug))continue;
+      const values=new Set([...(result.get(slug)||[]),...levels]);
+      result.set(slug,[...ALLOWED_EFFORTS].filter(level=>values.has(level)));
+    }
+  }
+  return result;
+}
 export function documentedReasoningEfforts(model){
   const slug=String(model||'').toLowerCase();
+  if(/^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(slug))return [...REASONING_EFFORTS];
   if(/^gpt-6(?:\.1-sol|\.2-(?:sol|astra)|-astra)(?:-|$)/.test(slug))return [...REASONING_EFFORTS];
   if(/^(?:gpt-6\.1-terra|gpt-6-(?:sol|luna)|gpt-5\.6-(?:sol|terra|luna))(?:-|$)/.test(slug)||slug==='gpt-5.6')return ['none',...REASONING_EFFORTS];
   return [];
@@ -111,17 +137,40 @@ export class SubscriptionAuth {
     })().finally(()=>{this.refreshing=null;});
     return this.refreshing;
   }
-  async models({signal}={}){
+  async refreshChecklist(){
+    if(this.checklistRequest)return this.checklistRequest;
+    if(this.now()<this.checklistExpires)return;
+    this.checklistRequest=this.loadChecklist();
+    try{await this.checklistRequest;}finally{this.checklistRequest=null;}
+  }
+  async loadChecklist(){
+    this.checklistExpires=this.now()+300000;
+    try{
+      const response=await this.fetch(CHECKLIST_URL,{redirect:'error',signal:AbortSignal.timeout(3000)});
+      if(!response.ok)return;
+      const markdown=await response.text();
+      if(markdown.length>500000)return;
+      const efforts=checklistEfforts(markdown);
+      if(!efforts.size)return;
+      this.checklist=efforts;
+      this.checklistExpires=this.now()+3600000;
+    }catch{/* Keep the previous public catalog if the guide is temporarily unavailable. */}
+  }
+  async models({signal,refreshEfforts=false}={}){
     const token=await this.access();
     signal?.throwIfAborted();
     const data=await this.json(API+'/models',{headers:{Authorization:'Bearer '+token},signal});
     check(Array.isArray(data.models),'MODEL_CATALOG','구독 모델 목록을 읽지 못했습니다.',502);
-    const allowed=new Set(['none','low','medium','high','xhigh','max']);
-    return data.models.filter(m=>m.visibility==='list'&&typeof m.slug==='string').map(m=>{
-      const listed=[m.supported_reasoning_efforts,m.reasoning?.efforts,m.reasoning_efforts]
-        .map(raw=>Array.isArray(raw)?[...new Set(raw.map(x=>typeof x==='string'?x:x?.effort).filter(x=>allowed.has(x)))]:[])
+    const models=data.models.filter(m=>m.visibility==='list'&&typeof m.slug==='string').map(m=>{
+      const listed=[m.supported_reasoning_efforts,m.reasoning?.efforts,m.reasoning_efforts,m.supported_reasoning_levels]
+        .map(raw=>Array.isArray(raw)?[...new Set(raw.map(x=>typeof x==='string'?x:x?.effort).filter(x=>ALLOWED_EFFORTS.has(x)))]:[])
         .find(efforts=>efforts.length),efforts=listed||documentedReasoningEfforts(m.slug);
-      const defaultEffort=String(m.default_reasoning_effort??m.reasoning?.default_effort??(efforts.includes('medium')?'medium':''));
+      return {m,efforts};
+    });
+    if(refreshEfforts&&models.some(({m,efforts})=>!efforts.length&&/^gpt-\d/i.test(m.slug)))await this.refreshChecklist();
+    return models.map(({m,efforts})=>{
+      if(!efforts.length)efforts=this.checklist?.get(m.slug.toLowerCase().replace(/-\d{4}-\d{2}-\d{2}$/,''))||[];
+      const defaultEffort=String(m.default_reasoning_effort??m.reasoning?.default_effort??m.default_reasoning_level??(efforts.includes('medium')?'medium':''));
       return {slug:m.slug,name:m.display_name||m.slug,efforts,...(efforts.includes(defaultEffort)?{default_effort:defaultEffort}:{})};
     });
   }

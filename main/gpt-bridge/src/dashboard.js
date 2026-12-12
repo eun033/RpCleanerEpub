@@ -179,7 +179,11 @@ function renderAccount(){
   account.classList.toggle('connected',localConnected&&connected);
   if(localConnected&&state)account.prepend(icon(connected?'check':'alert'));
   el('accountState').textContent=connected?'연결됨':'연결 필요';el('accountState').className='chip '+(connected?'connected':'warning');buttonFace(el('login'),connected?'재연결':'계정 연결');el('models').disabled=!connected||modelChecking;buttonFace(el('models'),...(modelChecking?[icon('spinner')]:[]),document.createTextNode(modelChecking?'확인 중...':'모델 확인'));el('logout').hidden=!connected;
-  if(connected&&models.length)el('modelList').textContent=models.map(model=>(model.name||model.slug)+' · '+model.slug).join('\n');
+  if(connected&&models.length)el('modelList').textContent=models.map(model=>{
+    let efforts='추론 정보 미확인';
+    if(Array.isArray(model.efforts))efforts=model.efforts.length?'추론 '+model.efforts.join(', '):'추론 정보 없음';
+    return (model.name||model.slug)+' · '+model.slug+' · '+efforts;
+  }).join('\n');
   else if(connected&&modelCache.at)el('modelList').textContent='마지막 확인에서 사용 가능한 모델이 없었습니다. [모델 확인]으로 다시 가져올 수 있습니다.';
   else if(connected)el('modelList').textContent='ChatGPT 계정에 연결되었습니다. 모델 정보를 가져오는 중이거나 [모델 확인]을 눌러 갱신할 수 있습니다.';
   else el('modelList').textContent='ChatGPT 계정 연결이 필요합니다.';
@@ -219,7 +223,14 @@ async function checkUpdates(announce=true){
   catch(error){updateCheckFailed=true;updateFailure(error);if(announce){feedback('serverFeedback','업데이트 확인 불가 · 잠시 후 다시 확인해 주세요.','warning');message('업데이트를 확인하지 못했어요. 잠시 후 다시 확인해 주세요.',false,false,false,'warning');}}
   finally{updateChecking=false;renderUpdate();}
 }
-function saveModels(models){modelCache={models:models.map(model=>({name:String(model.name||model.display_name||model.slug||''),slug:String(model.slug||'')})).filter(model=>model.slug),at:Date.now()};storage.set(localStorage,MODEL_CACHE,JSON.stringify(modelCache));renderAccount();}
+function saveModels(models){
+  modelCache={models:models.map(model=>({
+    name:String(model.name||model.display_name||model.slug||''),
+    slug:String(model.slug||''),
+    efforts:Array.isArray(model.efforts)?model.efforts.filter(effort=>typeof effort==='string'):[]
+  })).filter(model=>model.slug),at:Date.now()};
+  storage.set(localStorage,MODEL_CACHE,JSON.stringify(modelCache));renderAccount();
+}
 async function refreshModels(announce=true){
   if(modelChecking)return modelCache.models;modelChecking=true;modelFailed=false;renderAccount();
   try{const models=await api('/api/models');if(!Array.isArray(models))throw Error('모델 목록 형식을 확인하지 못했습니다.');saveModels(models);modelFresh=true;feedback('modelFeedback','');if(announce)message('모델 정보와 확인 시간을 저장했습니다.');return models;}

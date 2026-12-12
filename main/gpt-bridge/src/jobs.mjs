@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {API,SubscriptionAuth,BridgeError,check,sha,random,readJSON,writeJSON} from './auth.mjs';
 
+const {version}=JSON.parse(await fs.readFile(new URL('../package.json',import.meta.url),'utf8'));
 export const DEFAULT_SETTINGS={paused:false,max_chars:240000,max_calls_5h:20,max_calls_7d:200,week_start:1};
 export function bridgePlatform(platform=process.platform,env=process.env){
   if(platform==='android'||env?.TERMUX_VERSION)return 'android';
@@ -143,7 +144,7 @@ export class JobBridge {
     const end=new Date(start);end.setDate(end.getDate()+7);
     return {five_hours:this.windowUsage(now-18000000,now+1),week:this.windowUsage(week_start_at??start.getTime(),week_end_at??end.getTime())};
   }
-  status(range){return {version:'0.2.38',platform:bridgePlatform(),usage_reset_at:this.usageState.reset_at,usage_resetting:this.resettingUsage===true,connected:!!this.auth.tokens,running:this.running,settings:this.settings,calls:this.counts(),tokens:this.tokenUsage(),usage_windows:this.usageWindows(range),recent:[...this.jobs.values()].sort((a,b)=>b.created_at-a.created_at).slice(0,20).map(j=>({request_id:j.request_id,status:j.status,created_at:j.created_at,started_at:j.started_at||null,finished_at:j.finished_at||null,error_code:j.error_code||'',...this.queueState(j),model:j.body?.model||'',effort:j.body?.reasoning?.effort||'',usage:j.usage||null,client:j.client||null}))};}
+  status(range){return {version,platform:bridgePlatform(),usage_reset_at:this.usageState.reset_at,usage_resetting:this.resettingUsage===true,connected:!!this.auth.tokens,running:this.running,settings:this.settings,calls:this.counts(),tokens:this.tokenUsage(),usage_windows:this.usageWindows(range),recent:[...this.jobs.values()].sort((a,b)=>b.created_at-a.created_at).slice(0,20).map(j=>({request_id:j.request_id,status:j.status,created_at:j.created_at,started_at:j.started_at||null,finished_at:j.finished_at||null,error_code:j.error_code||'',...this.queueState(j),model:j.body?.model||'',effort:j.body?.reasoning?.effort||'',usage:j.usage||null,client:j.client||null}))};}
   async settingsChange(value){
     check(value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(k=>Object.hasOwn(DEFAULT_SETTINGS,k)),'SETTINGS','설정 항목을 확인해 주세요.');
     const next={...this.settings,...value};
