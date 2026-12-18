@@ -116,7 +116,10 @@ export async function createServer({dir=path.join(os.homedir(),'.local-gpt-subsc
     try{
       const url=new URL(req.url,base);
       if(url.pathname==='/auth/callback'&&req.method==='GET'){
-        await bridge.auth.finishLogin(url);res.writeHead(303,{Location:'/#pair='+bridge.auth.identity.pair});res.end();return;
+        const previous=bridge.account;
+        await bridge.auth.finishLogin(url);
+        if(previous!==bridge.account)await bridge.settingsChange({max_concurrent:1},null);
+        res.writeHead(303,{Location:'/#pair='+bridge.auth.identity.pair});res.end();return;
       }
       const assets={'/':['dashboard.html','text/html'],'/app.js':['dashboard.js','application/javascript']};
       if(req.method==='GET'&&Object.hasOwn(assets,url.pathname)){
@@ -142,8 +145,13 @@ export async function createServer({dir=path.join(os.homedir(),'.local-gpt-subsc
       }
       if(req.method==='GET'&&url.pathname==='/api/models')return send(res,200,await bridge.auth.models({refreshEfforts:true}));
       if(req.method==='POST'&&url.pathname==='/api/login'){check(!bridge.running,'BUSY','진행 중인 작업이 끝난 뒤 로그인하세요.',409);return send(res,200,{url:bridge.auth.startLogin(port)});}
-      if(req.method==='POST'&&url.pathname==='/api/logout'){check(!bridge.running,'BUSY','진행 중인 작업이 끝난 뒤 연결을 해제하세요.',409);await bridge.auth.logout();await bridge.settingsChange({paused:true});return send(res,200,{ok:true});}
+      if(req.method==='POST'&&url.pathname==='/api/logout'){check(!bridge.running,'BUSY','진행 중인 작업이 끝난 뒤 연결을 해제하세요.',409);await bridge.auth.logout();await bridge.settingsChange({paused:true,max_concurrent:1},null);return send(res,200,{ok:true});}
       if(req.method==='POST'&&url.pathname==='/api/settings')return send(res,200,await bridge.settingsChange(await readBody(req)));
+      if(req.method==='POST'&&url.pathname==='/api/parallel/test'){
+        const body=await readBody(req);
+        check(!updateBusy,'BUSY','업데이트 작업이 끝난 뒤 테스트하세요.',409);
+        return send(res,200,await bridge.testParallel(body));
+      }
       if(req.method==='POST'&&url.pathname==='/api/usage/reset'){check(!updateBusy,'BUSY','업데이트 작업이 끝난 뒤 사용량을 초기화하세요.',409);return send(res,200,await bridge.resetUsage());}
       if(req.method==='POST'&&url.pathname==='/api/restart'){
         check(typeof onRestart==='function','RESTART_UNAVAILABLE','start.sh 또는 start-windows.ps1로 서버를 실행한 경우에만 관리 화면에서 재시작할 수 있습니다.',409);
@@ -157,9 +165,10 @@ export async function createServer({dir=path.join(os.homedir(),'.local-gpt-subsc
         updateBusy=true;try{const result=await onUpdate(method);send(res,200,{ok:true,...result});if(result.updated!==false)setImmediate(()=>onRestart({server,bridge}));}finally{updateBusy=false;}return;
       }
       if(req.method==='POST'&&url.pathname==='/api/jobs')return send(res,202,await bridge.add(await readBody(req)));
-      const match=url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]{16,100})(?:\/(resume|cancel))?$/);
+      const match=url.pathname.match(/^\/api\/jobs\/([A-Za-z0-9_-]{16,100})(?:\/(resume|cancel|retry))?$/);
       if(match&&req.method==='GET'&&!match[2])return send(res,200,bridge.get(match[1]));
       if(match&&req.method==='POST'&&match[2]==='resume')return send(res,200,await bridge.resume(match[1]));
+      if(match&&req.method==='POST'&&match[2]==='retry')return send(res,202,await bridge.retry(match[1]));
       if(match&&req.method==='POST'&&match[2]==='cancel')return send(res,200,await bridge.cancel(match[1]));
       send(res,404,{code:'PATH',message:'없는 경로입니다.'});
     }catch(error){send(res,error instanceof BridgeError?error.status:500,{code:error instanceof BridgeError?error.code:'LOCAL_ERROR',message:error instanceof BridgeError?error.message:'로컬 처리 중 오류가 발생했습니다. 같은 요청을 자동으로 다시 보내지 마세요.'});}

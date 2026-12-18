@@ -76,6 +76,7 @@ function connectionState(connected,checked=false){
   if(!connected){
     el('serverAccount').classList.remove('connected');
     el('serverAccount').textContent='미확인';
+    renderParallel();
   }
   renderLocal();
 }
@@ -113,7 +114,22 @@ function formatDateTime(value){if(!value)return '없음';return new Intl.DateTim
 function today(value){const date=new Date(value),now=new Date();return date.getFullYear()===now.getFullYear()&&date.getMonth()===now.getMonth()&&date.getDate()===now.getDate();}
 function confirmationTime(value){return today(value)?formatTime(value):new Intl.DateTimeFormat('ko-KR',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(value);}
 function jobTime(value){if(!value)return '—';if(today(value))return formatTime(value);const date=new Date(value),stamp=String(date.getMonth()+1).padStart(2,'0')+'.'+String(date.getDate()).padStart(2,'0');return date.getFullYear()===new Date().getFullYear()?stamp:date.getFullYear()+'\n'+stamp;}
-function duration(job){const end=job.finished_at||Date.now(),start=job.started_at;if(!start)return '';const seconds=Math.max(0,Math.floor((end-start)/1000)),minutes=Math.floor(seconds/60);return minutes?minutes+'분 '+String(seconds%60).padStart(2,'0')+'초':seconds+'초';}
+function spanTime(start,end){
+  const seconds=Math.max(0,Math.floor((end-start)/1000)),minutes=Math.floor(seconds/60);
+  return minutes?minutes+'분 '+String(seconds%60).padStart(2,'0')+'초':seconds+'초';
+}
+function duration(job){
+  const end=job.finished_at||(job.status==='running'?Date.now():null);
+  return job.started_at&&end?spanTime(job.sent_at||job.started_at,end):'시간 미상';
+}
+function jobTiming(node,job){
+  const parts=[],end=job.finished_at||Date.now(),prepared=job.preparing_at;
+  if(prepared&&job.created_at)parts.push('대기 '+spanTime(job.created_at,prepared));
+  else if(job.status==='queued'&&job.created_at)parts.push('대기 '+spanTime(job.created_at,end));
+  if(prepared)parts.push('준비 '+spanTime(prepared,job.sent_at||job.started_at||end));
+  if(job.started_at)parts.push('응답 '+duration(job));
+  node.textContent=parts.join('  ·  ');
+}
 function renderCalls(node,used,limit){
   const unit=document.createElement('span');
   unit.className='usage-unit';
@@ -172,7 +188,27 @@ function renderJobUsage(node,job){
   }
 }
 function statusLabel(value,code){return code==='CANCELLED'?'종료':({completed:'완료',running:'진행 중',queued:'대기',error:'오류',blocked_budget:'한도 대기'})[value]||value;}
+let testingParallel=false;
+function renderParallel(){
+  const verified=state?.parallel_verified,testing=testingParallel||state?.parallel_testing;
+  const model=el('trialModel'),button=el('parallelTest'),limit=el('max_concurrent');
+  const connected=state?.connected&&localConnected;
+  const models=connected?modelCache.models:[];
+  const selected=[...models].reverse().find(item=>/luna/i.test(item.slug+" "+item.name))||models.at(-1);
+  model.replaceChildren(new Option(selected?.name||selected?.slug||"모델 확인 필요",selected?.slug||""));
+  model.disabled=true;
+  limit.options[1].disabled=!verified;
+  if(!verified)limit.value='1';
+  limit.disabled=testing||!connected;
+  button.disabled=testing||!model.value||!connected||state.settings.paused||state.update_busy;
+  buttonFace(button,...(testing?[icon('spinner'),'테스트 중…']:['병렬 실행 테스트']));
+  el('parallelStatus').textContent=testing?'두 요청을 동시에 보내 확인하고 있어요.':
+    !connected?'ChatGPT 계정을 연결해 주세요.':state.settings.paused?'요청을 재개하면 테스트할 수 있어요.':
+    verified?'이 계정에서 병렬 테스트를 통과했어요. 동시 실행이 거절되면 1개로 돌아갑니다.':
+    '테스트를 통과하면 2개를 선택할 수 있어요.';
+}
 function renderAccount(){
+  renderParallel();
   const connected=!!state?.connected,models=modelCache.models;
   const account=el('serverAccount');
   account.textContent=localConnected&&state?(connected?'연결됨':'연결 필요'):'미확인';
@@ -239,15 +275,26 @@ async function refreshModels(announce=true){
 }
 const compactJobs=matchMedia('(max-width:599px)');
 compactJobs.addEventListener('change',()=>{for(const cell of document.querySelectorAll('.job-span'))cell.colSpan=compactJobs.matches?3:4;const title=document.querySelector('.job-title-column');if(title)title.textContent=compactJobs.matches?'작업 / 모델':'작업명';});
+const jobGroup=status=>status==='running'?'live':['queued','blocked_budget'].includes(status)?'queue':status==='completed'?'done':'error';
+let liveTimers=[];
+let statusRevision=0;
+// A detail read started during a slower status refresh can already be newer.
+const detailRevision=new WeakMap();
 function renderJobs(){
   el('jobsPaused').hidden=!state?.settings.paused;
-  const recent=state?.recent||[],groups=[
-    {name:'진행 중',jobs:recent.filter(job=>['running','queued'].includes(job.status))},
-    {name:'완료',jobs:recent.filter(job=>job.status==='completed')},
-    {name:'오류',jobs:recent.filter(job=>!['running','queued','completed'].includes(job.status))}
-  ];
-  el('activeCount').textContent=groups[0].jobs.length;el('doneCount').textContent=groups[1].jobs.length;el('errorCount').textContent=groups[2].jobs.length;el('jobs').replaceChildren();
-  if(!recent.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='아직 요청한 작업이 없습니다.';el('jobs').append(empty);return;}
+  const recent=state?.recent||[],jobs=el('jobs');
+  const expanded=jobs.querySelector('.job-row.expanded');
+  const focused=document.activeElement,focusRow=focused.closest('.job-row,.job-detail');
+  const focusId=(focusRow?.classList.contains('job-detail')?focusRow.previousElementSibling:focusRow)?.dataset.requestId;
+  const folds=expanded?.nextElementSibling.querySelectorAll('details');
+  const live=document.createElement('div'),queue=document.createElement('section'),queueHead=document.createElement('h3'),history=document.createElement('div');
+  live.className='job-live';live.setAttribute('role','group');live.setAttribute('aria-label','실행 중인 작업');
+  queue.className='job-queue';queue.append(queueHead);
+  history.className='job-history';
+  liveTimers=[];
+  for(const id of ['activeCount','queuedCount','doneCount','errorCount'])el(id).textContent='0';
+  jobs.replaceChildren();
+  if(!recent.length){const empty=document.createElement('div');empty.className='empty';empty.textContent='아직 요청한 작업이 없습니다.';jobs.append(empty);return;}
   const table=document.createElement('table');table.className='job-table';
   const caption=document.createElement('caption');caption.className='sr-only';caption.textContent='최근 작업 목록';table.append(caption);
   const head=document.createElement('thead'),headRow=document.createElement('tr');
@@ -260,26 +307,52 @@ function renderJobs(){
     if(openRow.contains(document.activeElement))openButton.focus();
     openRow.previousElementSibling.classList.remove('expanded');
     openRow.hidden=true;openButton.setAttribute('aria-expanded','false');}openRow=null;openButton=null;};
-  table.addEventListener('keydown',event=>{if(event.key==='Escape'&&openRow){const target=openButton;close();target.focus();event.preventDefault();}});
-  for(const group of groups){
-    if(!group.jobs.length)continue;
-    const section=document.createElement('tbody'),groupRow=document.createElement('tr'),groupCell=document.createElement('th');
-    groupRow.className='job-group';groupCell.className='job-span';groupCell.colSpan=compactJobs.matches?3:4;groupCell.scope='rowgroup';groupCell.textContent=group.name+' · '+group.jobs.length;groupRow.append(groupCell);section.append(groupRow);
-    for(const job of group.jobs){
-      const row=document.createElement('tr');row.className='job-row '+job.status;row.dataset.requestId=job.request_id;
-      const titleCell=document.createElement('td'),modelCell=document.createElement('td'),statusCell=document.createElement('td'),timeCell=document.createElement('td'),toggle=document.createElement('button');
+  jobs.onkeydown=event=>{if(event.key==='Escape'&&openRow){const target=openButton;close();target.focus();event.preventDefault();}};
+  function historyGroup(){
+    const section=document.createElement('tbody'),header=document.createElement('tr'),cell=document.createElement('th');
+    header.className='job-group';cell.className='job-span';cell.scope='rowgroup';header.append(cell);section.append(header);table.append(section);
+    return section;
+  }
+  const groups={live,queue,done:historyGroup(),error:historyGroup()};
+  history.append(table);jobs.append(live,queue,history);
+  const rowsById=new Map();
+  function recount(){
+    for(const [key,id] of Object.entries({live:'activeCount',queue:'queuedCount',done:'doneCount',error:'errorCount'})){
+      const section=groups[key],count=section.querySelectorAll('.job-row').length;
+      section.hidden=!count;el(id).textContent=count;
+      if(key==='queue')queueHead.textContent='대기 · '+count;
+      if(section.rows){
+        const cell=section.rows[0].cells[0];
+        cell.colSpan=compactJobs.matches?3:4;cell.textContent=(key==='done'?'완료':'오류')+' · '+count;
+      }
+    }
+    history.hidden=groups.done.hidden&&groups.error.hidden;
+  }
+  let reopen,restoreFocus;
+  for(const job of recent){
+      let row,detailRow,tile;
+      const toggle=document.createElement('button');
       const client=job.client||{},title=[client.room_name,client.task_name].filter(Boolean).join(' · ')||client.name||job.model||'AI 요청';
       const name=document.createElement('span'),meta=document.createElement('span'),mobileModel=document.createElement('span'),text=document.createElement('span');
       name.className='job-name';name.textContent=title;name.title=title;
-      const clientName=document.createElement('span'),elapsed=document.createElement('span');clientName.className='job-client-name';clientName.textContent=client.name||'클라이언트 미지정';elapsed.className='job-duration';elapsed.textContent='('+(job.started_at?duration(job):job.status==='queued'?'실행 전':'시간 미상')+')';
+      const clientName=document.createElement('span'),elapsed=document.createElement('span');clientName.className='job-client-name';clientName.textContent=client.name||'클라이언트 미지정';elapsed.className='job-duration';
       meta.className='job-meta job-meta-line';meta.append(clientName,elapsed);
       mobileModel.className='mobile-model';mobileModel.textContent=' · '+[job.model,job.effort].filter(Boolean).join(' · ');meta.append(mobileModel);meta.title=[client.name,job.model,job.effort].filter(Boolean).join(' · ');
-      text.className='job-title-text';text.append(name,meta);toggle.type='button';toggle.className='job-toggle';toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-label',title+' '+elapsed.textContent+' 상세');toggle.append(icon('chevron'),text);titleCell.append(toggle);
-      modelCell.className='model-column';const model=document.createElement('span'),effort=document.createElement('span');model.className='job-model';model.textContent=job.model||'—';model.title=job.model||'';effort.className='job-meta';effort.textContent=job.effort||'';modelCell.append(model,effort);
-      statusCell.className='status-column';const status=document.createElement('span');status.className='job-status chip '+(job.status==='completed'?'success':['queued','running','blocked_budget'].includes(job.status)?'warning':'error');
-      status.title=statusLabel(job.status,job.error_code);status.append(document.createTextNode(status.title));statusCell.append(status);
-      timeCell.className='time-column';const time=document.createElement('time');time.textContent=jobTime(job.created_at);if(job.created_at)time.dateTime=new Date(job.created_at).toISOString();time.title=formatDateTime(job.created_at);time.setAttribute('aria-label',time.title);timeCell.append(time);
-      if(job.status==='queued'||job.status==='running'){
+      text.className='job-title-text';text.append(name,meta);toggle.type='button';toggle.className='job-toggle';toggle.setAttribute('aria-expanded','false');toggle.append(icon('chevron'),text);
+      const model=document.createElement('span'),effort=document.createElement('span'),status=document.createElement('span'),time=document.createElement('time');
+      model.className='job-model';model.title=job.model||'';effort.className='job-meta';effort.textContent=job.effort||'';
+      time.textContent=jobTime(job.created_at);if(job.created_at)time.dateTime=new Date(job.created_at).toISOString();time.title=formatDateTime(job.created_at);time.setAttribute('aria-label',time.title);
+      let revision=0,loading=false,saved=null;
+      function updateSummary(){
+        const running=job.status==='running',queued=job.status==='queued';
+        elapsed.textContent=running?duration(job):'('+(job.started_at?duration(job):'실행 전')+')';
+        toggle.setAttribute('aria-label',title+' '+statusLabel(job.status,job.error_code)+' 상세');
+        status.className='job-status chip '+(job.status==='completed'?'success':running||queued||job.status==='blocked_budget'?'warning':'error');
+        status.title=status.textContent=queued&&job.wait_reason==='preparing'?'준비 중':statusLabel(job.status,job.error_code);
+        if(running)status.prepend(icon('spinner'));
+        const current=row.querySelector('.cancel-job');
+        if(!queued&&!running){current?.remove();return;}
+        if(current)return;
         const cancel=document.createElement('button');
         cancel.type='button';
         cancel.className='btn danger cancel-job';
@@ -291,7 +364,7 @@ function renderJobs(){
           cancel.disabled=true;
           run(async()=>{
             try{
-              await api('/api/jobs/'+job.request_id+'/cancel',{});
+              await changeJob('cancel');
             }catch(error){
               cancel.disabled=false;
               if(event.detail===0)cancel.focus();
@@ -302,20 +375,58 @@ function renderJobs(){
             }catch(error){
               throw Error('작업은 종료되었지만 목록을 갱신하지 못했습니다. 최근 작업 상태를 다시 확인해 주세요.',{cause:error});
             }
-            if(event.detail===0)el('refreshJobs').focus();
+            if(event.detail===0&&!jobs.contains(document.activeElement))el('refreshJobs').focus();
             message('작업을 강제 종료했습니다.');
           },'jobsFeedback');
         });
-        titleCell.append(cancel);
+        row.append(cancel);
       }
-      row.append(titleCell,modelCell,statusCell,timeCell);
-      const detailRow=document.createElement('tr'),detailCell=document.createElement('td'),body=document.createElement('div');
-      detailRow.className='job-detail';detailRow.hidden=true;detailCell.className='job-span';detailCell.colSpan=compactJobs.matches?3:4;body.className='job-body';body.id='job-detail-'+index++;toggle.setAttribute('aria-controls',body.id);
+      const body=document.createElement('div');
+      body.className='job-body';body.id='job-detail-'+index++;toggle.setAttribute('aria-controls',body.id);
+      // Reuse the detail and its controls when a live tile becomes a history row.
+      function place(){
+        const group=jobGroup(job.status),section=groups[group],isTable=!!section.rows;
+        const opened=!!detailRow&&openRow===detailRow;
+        tile?.remove();row?.remove();detailRow?.remove();
+        row=document.createElement(isTable?'tr':'div');row.dataset.requestId=job.request_id;
+        row.className='job-row '+job.status+(opened?' expanded':'');
+        detailRow=document.createElement(isTable?'tr':'div');detailRow.className='job-detail';detailRow.hidden=!opened;
+        if(opened)openRow=detailRow;
+        meta.replaceChildren(clientName);
+        if(group==='live'){
+          tile=document.createElement('article');tile.className='job-tile';
+          model.textContent=[job.model===title?'':job.model,job.effort].filter(Boolean).join(' · ');
+          row.append(status,elapsed,time,toggle,model);
+          tile.append(row,detailRow);
+        }else if(group==='queue'){
+          meta.prepend(time);meta.append(mobileModel);row.append(toggle,status);
+        }else{
+          meta.append(elapsed,mobileModel);
+          model.textContent=job.model||'—';
+          row.insertCell().append(toggle);
+          for(const [col,nodes] of [['model-column',[model,effort]],['status-column',[status]],['time-column',[time]]]){
+            const cell=row.insertCell();cell.className=col;cell.append(...nodes);
+          }
+        }
+        if(isTable){
+          const cell=detailRow.insertCell();cell.className='job-span';cell.colSpan=compactJobs.matches?3:4;cell.append(reveal);
+        }else detailRow.append(reveal);
+        row.addEventListener('click',event=>{if(!event.target.closest('button'))expand();});
+        const next=recent.slice(recent.indexOf(job)+1).find(j=>jobGroup(j.status)===group&&rowsById.has(j.request_id));
+        const before=rowsById.get(next?.request_id)||null;
+        const root=group==='live'?tile:row;
+        rowsById.set(job.request_id,root);
+        section.insertBefore(root,before);
+        if(group!=='live')section.insertBefore(detailRow,before);
+        updateSummary();
+      }
       const heading=document.createElement('p'),headingTitle=document.createElement('strong'),overview=document.createElement('span');
       heading.className='job-heading';
       headingTitle.textContent='작업 상세';
       overview.className='job-overview';
-      const statusSummary=entry=>statusLabel(entry.status,entry.error_code)+' · '+(entry.started_at?duration(entry)+' 소요':'실행 전');
+      const statusSummary=entry=>statusLabel(entry.status,entry.error_code);
+      const timing=document.createElement('div');timing.className='job-timing';
+      jobTiming(timing,job);
       overview.textContent=statusSummary(job);
       heading.append(headingTitle,overview);
       const usage=document.createElement('div'),feedback=document.createElement('p');
@@ -343,17 +454,24 @@ function renderJobs(){
       accordion.append(responseDetails,rawDetails);
       const reveal=document.createElement('div'),clip=document.createElement('div');
       reveal.className='job-reveal';
-      body.append(heading,usage,created,feedback,accordion);
+      body.append(heading,timing,usage,created,feedback,accordion);
       clip.append(body);
       reveal.append(clip);
-      detailCell.append(reveal);
-      detailRow.append(detailCell);
-      let loaded=false,saved=null;
-      rawDetails.addEventListener('toggle',()=>{if(rawDetails.open&&saved)rawText.textContent=JSON.stringify(saved,null,2);});
-      const expand=()=>{
-        if(openRow===detailRow){close();return;}close();detailRow.hidden=false;row.classList.add('expanded');toggle.setAttribute('aria-expanded','true');openRow=detailRow;openButton=toggle;
-        if(loaded)return;loaded=true;
-        api('/api/jobs/'+job.request_id).then(data=>{
+
+      function showDetail(data,readAt){
+          if(data.request_id!==job.request_id||!data.status)throw Error('작업 상세를 확인하지 못했습니다.');
+          detailRevision.set(job,readAt);
+          const active=document.activeElement,hadFocus=row.contains(active)||detailRow.contains(active);
+          const changedGroup=jobGroup(data.status)!==jobGroup(job.status);
+          const previousStatus=job.status;
+          job.status=data.status;
+          job.error_code=data.error_code||'';
+          for(const key of ['preparing_at','sent_at','started_at','finished_at','usage','wait_reason'])if(key in data)job[key]=data[key];
+          if(changedGroup){place();recount();}else{row.classList.replace(previousStatus,job.status);updateSummary();}
+          jobTiming(timing,job);
+          body.querySelector('.retry-job')?.remove();
+          body.querySelector('.resume-job')?.remove();
+
           saved=data;
           const fresh={...job,...data};
           const partialWarning=data.partial_text&&data.status!=='completed'?'미완료 부분 응답입니다. 원문에 적용하지 마세요.':'';
@@ -365,33 +483,106 @@ function renderJobs(){
           overview.textContent=statusSummary(fresh);
           responseText.textContent=data.status==='completed'?(data.text||'응답 내용이 없습니다.'):data.partial_text?'미완료 부분 응답입니다. 원문에 적용하지 마세요.\n'+data.partial_text:data.message||'완료된 응답이 없습니다.';
           if(rawDetails.open)rawText.textContent=JSON.stringify(data,null,2);
-          if(data.status==='blocked_budget'){
-            const resume=document.createElement('button');resume.className='btn secondary';buttonFace(resume,'설정 확인 후 작업 재개');resume.addEventListener('click',()=>run(async()=>{await api('/api/jobs/'+job.request_id+'/resume',{});await refresh();}));body.append(resume);
+          if(data.status==='error'&&data.can_retry){
+            const retry=document.createElement('button');retry.className='btn secondary retry-job';
+            buttonFace(retry,'새 요청으로 다시 시도');
+            retry.onclick=()=>run(async()=>{
+              if(!confirm('같은 내용을 새 요청으로 보낼까요? 구독 사용량이 추가로 차감될 수 있습니다. 결과는 브리지에만 저장되며 원래 앱에는 자동으로 반영되지 않습니다.'))return;
+              retry.disabled=true;
+              try{await api('/api/jobs/'+job.request_id+'/retry',{});}
+              catch(error){retry.disabled=false;throw error;}
+              await refresh(false);message('새 요청을 접수했습니다.');
+            },'jobsFeedback');
+            body.append(retry);
           }
-        }).catch(error=>{loaded=false;feedback.hidden=false;feedback.classList.add('error');feedback.textContent=error.message;});
+          if(data.status==='blocked_budget'){
+            const resume=document.createElement('button');resume.className='btn secondary resume-job';
+            buttonFace(resume,'설정 확인 후 작업 재개');
+            resume.addEventListener('click',()=>run(async()=>{await changeJob('resume');await refresh();},'jobsFeedback'));
+            body.append(resume);
+          }
+          if(hadFocus&&active!==document.activeElement)(active.isConnected?active:toggle).focus({preventScroll:true});
+      }
+      async function changeJob(action){
+        const token=++revision,readAt=statusRevision;
+        loading=true;
+        try{
+          const data=await api('/api/jobs/'+job.request_id+'/'+action,{});
+          if(token===revision&&row.isConnected)showDetail(data,readAt);
+        }finally{if(token===revision)loading=false;}
+      }
+      rawDetails.addEventListener('toggle',()=>{if(rawDetails.open&&saved)rawText.textContent=JSON.stringify(saved,null,2);});
+      const expand=()=>{
+        if(openRow===detailRow){close();return;}close();detailRow.hidden=false;row.classList.add('expanded');toggle.setAttribute('aria-expanded','true');openRow=detailRow;openButton=toggle;
+        if(loading||(saved&&['completed','error'].includes(saved.status)))return;
+        const token=++revision,readAt=statusRevision;
+        loading=true;
+        api('/api/jobs/'+job.request_id).then(data=>{
+          if(token===revision&&row.isConnected)showDetail(data,readAt);
+        }).catch(error=>{
+          if(token!==revision||!row.isConnected)return;
+          feedback.hidden=false;feedback.classList.add('error');feedback.textContent=error.message;
+        }).finally(()=>{if(token===revision)loading=false;});
       };
-      toggle.addEventListener('click',expand);row.addEventListener('click',event=>{if(!event.target.closest('button'))expand();});
-      section.append(row,detailRow);
-    }
-    table.append(section);
+      toggle.addEventListener('click',expand);
+      place();
+      liveTimers.push(()=>{
+        if(job.status==='running')elapsed.textContent=duration(job);
+        if(!detailRow.hidden&&['running','queued'].includes(job.status))jobTiming(timing,job);
+      });
+      if(expanded?.dataset.requestId===job.request_id)reopen=()=>{
+        expand();
+        responseDetails.open=folds[0].open;rawDetails.open=folds[1].open;
+      };
+      if(focusId===job.request_id)restoreFocus=()=>{
+        const target=focused.matches('.cancel-job')?row.querySelector('.cancel-job'):
+          focused.closest('.response-details')?responseTitle:focused.closest('.raw-details')?rawTitle:toggle;
+        (target||toggle).focus({preventScroll:true});
+      };
   }
-  el('jobs').append(table);
+  recount();
+  reopen?.();restoreFocus?.();
 }
 function usageResetDisabled(){return !Number.isFinite(state?.usage_reset_at)||!!state.running||!!state.usage_resetting||!!state.update_busy||!!pendingRecovery()||reconnecting||updateChecking;}
-function render(){
+function render(redrawJobs=true){
   for(const key of ['max_chars','max_calls_5h','max_calls_7d'])el(key).value=state.settings[key];
   el('week_start').value=String(state.settings.week_start??1);
+  el('max_concurrent').value=String(state.settings.max_concurrent??1);
   el('week_start').disabled=!state.usage_windows?.week;
   el('bridgeVersion').textContent='v'+state.version;document.title='GPT 브리지 '+state.version;
   el('pause').classList.toggle('warning',!state.settings.paused);
   buttonFace(el('pause'),state.settings.paused?'요청 재개':'요청 일시정지');el('restart').disabled=!state.can_restart||state.restart_busy||!!pendingRecovery()||reconnecting;
-  renderLocal();renderAccount();renderUpdate();serverState('정상','online');el('usage5Meter').hidden=false;updateMeter('usage5',state.calls.five_hours,state.settings.max_calls_5h);el('usage7Meter').hidden=!state.usage_windows?.week;if(state.usage_windows?.week)updateMeter('usage7',state.usage_windows.week.calls,state.settings.max_calls_7d);updateWeekUsage();updateTokens();renderJobs();
+  renderLocal();renderAccount();renderUpdate();serverState('정상','online');el('usage5Meter').hidden=false;updateMeter('usage5',state.calls.five_hours,state.settings.max_calls_5h);el('usage7Meter').hidden=!state.usage_windows?.week;if(state.usage_windows?.week)updateMeter('usage7',state.usage_windows.week.calls,state.settings.max_calls_7d);updateWeekUsage();updateTokens();if(redrawJobs)renderJobs();else el('jobsPaused').hidden=!state.settings.paused;
   el('usageReset').disabled=usageResetDisabled();
   el('usageResetInfo').textContent=state.usage_reset_at?' · '+formatDateTime(state.usage_reset_at)+' 초기화 이후 집계':'';
 
 }
 function saveRefreshTime(){const now=Date.now();storage.set(localStorage,LAST_REFRESH,String(now));el('lastRefresh').textContent='마지막 갱신 '+formatTime(now);}
-async function refresh(announce=true){try{state=await api('/api/status');render();saveRefreshTime();if(pendingRecovery()&&!reconnecting){if(recoveryConfirmed(state))recoveryComplete(state,true);else recoveryUnknown(state);}else if(announce)message('서버 상태와 로컬 사용량을 갱신했습니다.');return state;}catch(error){serverState(error.status===401?'연결 필요':error.status?'오류':'중지',error.status?'error':'warning');throw error;}}
+async function refresh(announce=true,background=false){
+  const token=++statusRevision;
+  try{
+    const next=await api('/api/status');
+    if(token!==statusRevision)return state;
+    const newer=new Map((state?.recent||[]).filter(job=>detailRevision.get(job)===token).map(job=>[job.request_id,job]));
+    if(newer.size&&next.recent)next.recent=next.recent.map(job=>newer.get(job.request_id)||job);
+    const changed=JSON.stringify(state?.recent)!==JSON.stringify(next.recent);
+    if(background&&state){
+      const dirty=settingKeys.filter(key=>Number(el(key).value)!==(state.settings[key]??1)).map(key=>[key,el(key).value]);
+      state=next;
+      render(changed);
+      for(const [key,value] of dirty)if(key!=='max_concurrent'||next.parallel_verified)el(key).value=value;
+    }else{state=next;render();}
+    saveRefreshTime();
+    if(pendingRecovery()&&!reconnecting){
+      if(recoveryConfirmed(state))recoveryComplete(state,true);else recoveryUnknown(state);
+    }else if(announce)message('서버 상태와 로컬 사용량을 갱신했습니다.');
+    return state;
+  }catch(error){
+    if(token!==statusRevision)return state;
+    serverState(error.status===401?'연결 필요':error.status?'오류':'중지',error.status?'error':'warning');
+    throw error;
+  }
+}
 async function run(task,target='serverFeedback'){if(busy)return;busy=true;feedback(target,'');try{await task();}catch(error){feedback(target,error.message,'error');message(error.message,true);}finally{busy=false;}}
 const tabs=[...document.querySelectorAll('[data-tab]')];
 const tabBar=document.querySelector('.tabs');
@@ -420,7 +611,7 @@ for(const tab of tabs)tab.addEventListener('click',()=>selectTab(tab.dataset.tab
 selectTab(pair?'server':'settings');
 el('rememberPair').addEventListener('change',()=>{remember();renderLocal();});
 el('disconnectLocal').onclick=()=>run(async()=>{
-  pair='';el('pair').value='';el('rememberPair').checked=false;for(const area of [sessionStorage,localStorage])storage.set(area,area===sessionStorage?PAIR_SESSION:PAIR_LOCAL,'');
+  ++statusRevision;pair='';el('pair').value='';el('rememberPair').checked=false;for(const area of [sessionStorage,localStorage])storage.set(area,area===sessionStorage?PAIR_SESSION:PAIR_LOCAL,'');
   saveRecovery(null);state=null;updateStates={git:null,zip:null};connectionState(false);renderAccount();renderUpdate();el('restart').disabled=true;el('bridgeVersion').textContent='v—';document.title='GPT 브리지';serverState('연결 필요','warning');
   feedback('localFeedback','브리지 실행 화면의 주소로 다시 연결할 수 있어요.');message('로컬 연결을 해제했어요.',false,false,false,'info');el('pair').focus();
   try{history.replaceState(history.state,'',location.pathname);}catch{throw Error('주소의 연결 코드를 지우지 못했어요. 이 탭을 닫아 주세요.');}
@@ -430,7 +621,37 @@ el('copy').onclick=()=>run(async()=>{if(!pair)throw Error('연결 코드를 먼�
 el('login').onclick=()=>run(async()=>{message('ChatGPT 구독 연결 화면을 여는 중입니다.',false,false,false,'info');const result=await api('/api/login',{});location.assign(result.url);},'modelFeedback');
 el('models').onclick=()=>run(async()=>{await refreshModels();el('modelDetails').open=true;},'modelFeedback');
 el('logout').onclick=()=>run(async()=>{await api('/api/logout',{});modelCache={models:[],at:0};modelFresh=false;modelFailed=false;storage.set(localStorage,MODEL_CACHE,'');await refresh();message('계정 연결을 해제했습니다.');},'modelFeedback');
-el('save').onclick=()=>run(async()=>{if(!state||!localConnected)throw Error('로컬 연결을 먼저 확인해 주세요.');await api('/api/settings',Object.fromEntries(['max_chars','max_calls_5h','max_calls_7d','week_start'].map(key=>[key,Number(el(key).value)]).filter(([key,value])=>value!==(state.settings[key]??(key==='week_start'?1:undefined)))));await refresh();},'advancedFeedback');
+const settingKeys=['max_chars','max_calls_5h','max_calls_7d','week_start','max_concurrent'];
+el('parallelTest').onclick=async()=>{
+  const model=el('trialModel').value;
+  if(busy||testingParallel||!model||!confirm(model+' 모델에 짧은 요청 두 건을 동시에 보낼까요? 구독 사용량과 로컬 호출 2회가 차감될 수 있습니다. 테스트 후에는 1개로 설정됩니다.'))return;
+  const connection=pair;
+  testingParallel=true;renderParallel();feedback('trialFeedback','');
+  try{
+    const result=await api('/api/parallel/test',{model,confirm:true});
+    if(connection===pair&&result.verified)message('테스트를 통과했어요. 2개를 선택한 뒤 설정을 저장하세요.');
+  }catch(error){if(connection===pair)feedback('trialFeedback',error.message,'error');}
+  finally{
+    testingParallel=false;
+    if(connection===pair){
+      el('max_concurrent').value=String(state?.settings.max_concurrent??1);
+      try{await refresh(false,true);}catch(error){feedback('trialFeedback',error.message,'error');}
+    }
+    renderParallel();
+  }
+};
+let polling=false;
+setInterval(()=>{
+  if(!document.hidden&&!el('jobsPanel').hidden)for(const tick of liveTimers)tick();
+},1000);
+setInterval(async()=>{
+  if(polling||busy||!state?.settings.max_concurrent||!localConnected||document.hidden||reconnecting||pendingRecovery())return;
+  if(el('jobsPanel').hidden&&!(state.parallel_testing&&!testingParallel))return;
+  polling=true;
+  try{await refresh(false,true);}catch(error){feedback('jobsFeedback',error.message,'error');}
+  finally{polling=false;}
+},4000);
+el('save').onclick=()=>run(async()=>{if(!state||!localConnected)throw Error('로컬 연결을 먼저 확인해 주세요.');await api('/api/settings',Object.fromEntries(settingKeys.map(key=>[key,Number(el(key).value)]).filter(([key,value])=>value!==(state.settings[key]??(['week_start','max_concurrent'].includes(key)?1:undefined)))));await refresh();},'advancedFeedback');
 el('pause').onclick=()=>run(async()=>{if(!state)await refresh();await api('/api/settings',{paused:!state.settings.paused});await refresh();},'advancedFeedback');
 el('resumeJobs').onclick=()=>run(async()=>{const button=el('resumeJobs');button.disabled=true;try{await api('/api/settings',{paused:false});await refresh(false);message('요청을 재개했습니다. 대기 작업을 순서대로 실행합니다.');}finally{button.disabled=false;}},'jobsFeedback');
 el('usageReset').onclick=()=>run(async()=>{if(!confirm('브리지의 로컬 사용량과 보호 횟수를 0으로 초기화할까요? 작업 기록·최근 완료 응답·계정과 ChatGPT 공식 한도는 유지됩니다.'))return;const button=el('usageReset');button.disabled=true;try{await api('/api/usage/reset',{});await refresh(false);message('브리지 로컬 사용량을 초기화했습니다.');}finally{button.disabled=usageResetDisabled();}});

@@ -192,7 +192,39 @@ summary::-webkit-details-marker{display:none}
 .job-counts{flex-wrap:wrap;gap:6px 12px}
 .job-counts>span{gap:4px}
 .job-counts b{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
-#jobs{border:1px solid var(--line);border-radius:4px;background:var(--surface)}
+#jobs{display:grid;gap:var(--card-gap);grid-template-columns:minmax(0,1fr)}
+.job-history,.job-queue,.job-tile,.empty{border:1px solid var(--line);border-radius:4px;background:var(--surface)}
+.job-live{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,256px),1fr));gap:var(--tile-gap);align-items:start}
+.job-tile{min-width:0;border-radius:8px}
+.job-tile:has(.expanded){grid-column:1/-1}
+.job-tile .job-row,.job-queue .job-row{display:grid;align-items:center;height:auto;min-height:48px;gap:4px 8px;padding:8px 12px}
+.job-tile .job-row{grid-template-columns:auto 1fr auto;grid-template-areas:"state elapsed time" "title title title" "model model cancel";border-radius:8px}
+.job-tile .job-toggle{grid-area:title;padding:2px 0}
+.job-tile .job-status{grid-area:state;color:var(--info-fg);background:var(--info-bg)}
+.job-tile .job-status::before{display:none}
+.job-tile .spinner{width:12px;height:12px}
+.job-tile time{grid-area:time;text-align:right;color:var(--muted)}
+.job-tile .job-duration{grid-area:elapsed;font-weight:600;color:var(--text);font-size:14px}
+.job-tile .job-name{font-size:15px;font-weight:600}
+.job-tile .job-model{grid-area:model;min-width:0;color:var(--muted);font-size:12px}
+.job-tile .cancel-job{grid-area:cancel}
+.job-tile .job-client-name,.job-queue .mobile-model{display:block}
+.job-queue h3{margin:0;padding:6px 10px;font-size:12px;font-weight:500;color:var(--muted);background:var(--surface-2)}
+.job-queue .job-row{grid-template-columns:minmax(0,1fr) auto auto;gap:6px;border-top:1px solid var(--line);padding:2px 8px}
+.job-queue .job-toggle{padding:4px 0}
+.job-queue time{flex:none}
+.job-queue .job-status{justify-self:end}
+.job-queue .job-status:last-child{grid-column:2/-1}
+.job-queue .button-face{padding-inline:6px}
+.job-history{overflow:clip}
+.job-timing{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.job-timing:empty{display:none}
+.parallel-settings{border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px}
+.trial-actions{display:flex;gap:8px;align-items:center;margin-top:8px}
+.trial-actions .select-control{flex:1;min-width:0;grid-template-columns:minmax(0,1fr)}
+#trialModel{min-width:0;width:100%;text-overflow:ellipsis}
+#parallelTest{flex:none}
+.job-counts .queued-count{color:var(--muted);font-size:12px}
 .job-table{width:100%;table-layout:fixed;border-collapse:collapse;text-align:left}
 .job-table th{font-weight:500}
 .job-table thead th,.job-group th{padding:4px 8px;color:var(--muted);font-size:12px;line-height:17px;border-bottom:1px solid var(--line)}
@@ -220,7 +252,7 @@ summary::-webkit-details-marker{display:none}
 .mobile-model{display:none;flex:1}
 .job-status{vertical-align:middle;word-break:keep-all}
 .job-row time{display:block;white-space:pre-line;font-size:12px;line-height:17px;font-variant-numeric:tabular-nums}
-.job-row .cancel-job{margin:0 8px 6px}
+.job-tile .job-detail,.job-queue .job-detail{border-top:1px solid var(--line)}
 .job-detail>td{padding:0;border-bottom:1px solid var(--line)}
 .job-reveal{display:grid}
 .job-detail:not([hidden]) .job-reveal{animation:detail-reveal 200ms ease-out}
@@ -318,7 +350,7 @@ summary::-webkit-details-marker{display:none}
         <div class="partner-row">
           <span id="partnerIcon" class="partner-icon" aria-hidden="true"></span>
           <div class="partner-copy"><strong class="partner-name">Wish RP Manager Core</strong><p class="sub">HAP-GPT · GPT Bridge 연계 프로그램</p></div>
-          <a id="partnerLink" class="partner-link" href="https://github.com/eun033/RpCleanerEpub/blob/main/main/wish-core-hap-gpt/README.md" target="_blank" rel="noopener noreferrer" aria-label="Wish RP Manager Core 자세히 보기 (새 탭)">자세히 보기</a>
+          <a id="partnerLink" class="partner-link" href="https://github.com/eun033/RpCleanerEpub/raw/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js" target="_blank" rel="noopener noreferrer" aria-label="Wish RP Manager Core 확프 설치 (새 탭)">확프 설치</a>
         </div>
         </article>
       </section>
@@ -338,8 +370,8 @@ summary::-webkit-details-marker{display:none}
       </article>
       <p id="jobsFeedback" class="inline-state" role="status" hidden></p>
       <div id="jobsPaused" class="jobs-paused" role="status" hidden><p class="sub">요청 일시정지 상태입니다. 서버 재실행 후에도 유지됩니다. 모델 확인은 가능하지만 대기 작업은 실행되지 않습니다.</p><button id="resumeJobs" class="btn secondary" type="button">요청 재개</button></div>
-      <p class="jobs-help info-box">저장된 결과만 조회합니다. 새 AI 요청을 보내지 않으며, 완료 표시는 브리지가 응답을 받은 상태입니다.</p>
-      <div class="job-summary"><div class="job-counts"><span><span class="chip warning">진행 중</span><b id="activeCount">—</b></span><span><span class="chip success">완료</span><b id="doneCount">—</b></span><span><span class="chip error">오류</span><b id="errorCount">—</b></span></div><button id="refreshJobs" class="icon-button" type="button" aria-label="최근 작업 상태 확인" title="최근 작업 상태 확인"></button></div><div id="jobs"><div class="empty">작업 목록 확인 전</div></div>
+      <p class="jobs-help info-box">목록과 상세 조회에는 AI 호출이 발생하지 않습니다. 완료는 브리지가 응답을 받은 상태입니다.</p>
+      <div class="job-summary"><div class="job-counts"><span><span class="chip warning">실행</span><b id="activeCount">—</b></span><span class="queued-count">대기<b id="queuedCount">—</b></span><span><span class="chip success">완료</span><b id="doneCount">—</b></span><span><span class="chip error">오류</span><b id="errorCount">—</b></span></div><button id="refreshJobs" class="icon-button" type="button" aria-label="최근 작업 상태 확인" title="최근 작업 상태 확인"></button></div><div id="jobs"><div class="empty">작업 목록 확인 전</div></div>
     </section>
     <section id="settingsPanel" class="tab-panel" role="tabpanel">
       <article id="localConnection" class="card"><div class="card-head"><h2>로컬 연결</h2><button id="copy" class="btn secondary copy-button" type="button">연결 주소 복사</button></div><div class="status-chips"><span id="localState" class="chip warning">연결 확인 전</span><span class="metadata-line"><span id="connectionTime" class="metadata">확인 기록 없음</span><span id="pairSaved" class="metadata">브라우저 저장 안 함</span></span></div><details id="localDetails" class="fold" open><summary>연결 설정</summary><label class="field">연결 코드 또는 주소<input id="pair" type="password" autocomplete="off" placeholder="터미널이 표시한 주소 또는 코드"></label><label class="remember"><input id="rememberPair" type="checkbox">이 브라우저에 연결 코드 저장</label><div class="button-row"><button id="connect" class="btn primary" type="button">연결 확인</button><button id="disconnectLocal" class="btn secondary" type="button" hidden>로컬 연결 해제</button></div><small class="help">연결 코드는 이 기기의 브리지를 제어하는 비밀값입니다. 공용 기기에서는 저장하지 마세요.</small></details><p id="localFeedback" class="inline-state" role="status" hidden></p></article>
@@ -348,6 +380,16 @@ summary::-webkit-details-marker{display:none}
         <label class="field theme-setting">화면 테마
           <span class="select-control theme-control"><select id="theme"><option value="system">시스템 설정</option><option value="light">라이트</option><option value="dark">다크</option></select></span>
         </label>
+        <section class="parallel-settings" aria-label="동시 실행">
+          <label class="field week-setting">최대 동시 실행<span class="select-control theme-control"><select id="max_concurrent"><option value="1">1개 · 순차</option><option value="2" disabled>2개 · 병렬</option></select></span></label>
+          <p id="parallelStatus" class="sub" role="status">계정 연결 후 병렬 실행을 확인할 수 있습니다.</p>
+          <div class="trial-actions">
+            <span class="select-control"><select id="trialModel" aria-label="병렬 테스트 모델"></select></span>
+            <button id="parallelTest" type="button" class="btn secondary" disabled>병렬 실행 테스트</button>
+          </div>
+          <p class="sub">테스트는 구독 사용량과 로컬 호출 2회를 사용합니다.</p>
+          <p id="trialFeedback" class="inline-state" role="status" hidden></p>
+        </section>
         <h3 class="protection-title">로컬 호출 보호</h3><p class="sub">브리지의 로컬 호출 보호 한도입니다. 공식 구독 한도와는 별개입니다.</p><div class="limits"><label class="field">요청당 최대 글자 수<input id="max_chars" type="number" min="1000" max="1000000"></label><label class="field">5시간 최대 호출<input id="max_calls_5h" type="number" min="1" max="200"></label><label class="field">7일 최대 호출<input id="max_calls_7d" type="number" min="1" max="2000"></label></div><label class="field week-setting">주 시작 요일<span class="select-control week-control"><select id="week_start"><option value="1">월요일</option><option value="2">화요일</option><option value="3">수요일</option><option value="4">목요일</option><option value="5">금요일</option><option value="6">토요일</option><option value="0">일요일</option></select></span></label><p class="sub">이번 주 표시 기준만 바뀌며, 최근 7일 호출 보호는 유지됩니다.</p><div class="button-row settings-actions"><button id="pause" class="btn warning" type="button">요청 일시정지</button><button id="save" class="btn primary" type="button">설정 저장</button></div><p id="advancedFeedback" class="inline-state" role="status" hidden></p></div></details>
     </section>
   </main>
