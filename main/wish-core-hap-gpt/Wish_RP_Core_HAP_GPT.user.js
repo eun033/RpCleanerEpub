@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         🪽🐡🪨 Wish RP Core HAP-gpt
 // @namespace    local.rp.context.manager.hap.gpt
-// @version      0.2.26
+// @version      0.2.27
 // @updateURL    https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @downloadURL  https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js
 // @description  HAP 0.0.9에 로컬 ChatGPT 구독 연결을 병렬 추가한 별도 userscript
@@ -222,15 +222,17 @@
   const AI_GEMINI_MODELS = Object.freeze([
     'gemini-4-neon',
     'gemini-4-carbon',
+    'gemini-helium',
     'gemini-4-argon',
     'gemini-4-hydrogen',
     'gemini-3.8-flash',
     'gemini-3.1-pro-preview',
     'gemini-3.1-flash-lite',
   ]);
-  const AI_GEMINI_INTERACTIONS_MODELS = new Set(['gemini-3.8-flash']);
+  const AI_GEMINI_REPLACEMENTS = {"ai-studio": {"gemini-4-argon": "gemini-4-carbon"}, "firebase": {"gemini-helium": "gemini-3.8-flash"}, "vertex": {}};
+  const AI_GEMINI_INTERACTIONS_MODELS = new Set(['gemini-3.8-flash', 'gemini-helium']);
   const AI_GEMINI_KEEP_DEFAULT_SAMPLING_MODELS = new Set(AI_GEMINI_MODELS);
-  const AI_GEMINI_GLOBAL_LOCATION_MODELS = new Set(['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash']);
+  const AI_GEMINI_GLOBAL_LOCATION_MODELS = new Set(['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-3.8-flash']);
   const AI_DEEPSEEK_MODELS = Object.freeze([
     { id:'deepseek-v4-flash', label:'V4 Flash' },
     { id:'deepseek-v4-pro', label:'V4 Pro' },
@@ -257,7 +259,7 @@
   // extract request 112~130 s at 250~267 output tokens/s, the time set by the output tokens (max_tokens, reasoning included).
   // 600 s holds the setting's 65536-token ceiling at half that speed. Only this request uses it (callAiProvider).
   const AI_DEEPSEEK_THINKING_TIMEOUT_MS = 600000;
-  const HAP_GPT_CLIENT_VERSION = '0.2.26';
+  const HAP_GPT_CLIENT_VERSION = '0.2.27';
   // HAP-gpt local bridge client. OAuth tokens never enter this userscript.
   class WishChatGptSubscriptionClient {
     constructor({ connection, journal = null, storageKey = 'wish-chatgpt-subscription-pending-v1', getValue = GM_getValue, setValue = GM_setValue, request = GM_xmlhttpRequest, lock = globalThis.navigator?.locks, statusRetryDelays = [250,750,1500,3000] } = {}) {
@@ -1725,7 +1727,7 @@
     return AI_DEFAULTS.provider;
   }
 
-  function normalizeGeminiModelId(value) {
+  function normalizeGeminiModelId(value, provider) {
     const raw = String(value || AI_DEFAULTS.model).trim().replace(/^models\//, '');
     const aliases = {
       'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
@@ -1733,7 +1735,7 @@
       'gemini-3-pro': 'gemini-3.1-pro-preview',
     };
     const model = aliases[raw] || raw;
-    return AI_GEMINI_MODELS.includes(model) ? model : AI_DEFAULTS.model;
+    return AI_GEMINI_MODELS.includes(model) ? (AI_GEMINI_REPLACEMENTS[provider]?.[model] || model) : AI_DEFAULTS.model;
   }
 
   function normalizeDeepSeekBaseUrl(value) {
@@ -1892,8 +1894,11 @@
     const maxMessages = [40, 80, 100].includes(Number(src.maxMessages)) ? Number(src.maxMessages) : AI_DEFAULTS.maxMessages;
     const temperature = Math.max(0, Math.min(1, Number.isFinite(Number(src.temperature)) ? Number(src.temperature) : AI_DEFAULTS.temperature));
     const maxOutputTokens = Math.max(4096, Math.min(65536, Number(src.maxOutputTokens) || AI_DEFAULTS.maxOutputTokens));
-    const geminiThinkingLevel = ['low','medium','high'].includes(String(src.geminiThinkingLevel || '').toLowerCase())
-      ? String(src.geminiThinkingLevel).toLowerCase() : AI_DEFAULTS.geminiThinkingLevel;
+    const model = normalizeGeminiModelId(src.model, provider);
+    const helium = model==='gemini-helium' && (provider==='ai-studio'||provider==='vertex');
+    const level = String(src.geminiThinkingLevel||'').toLowerCase();
+    const geminiThinkingLevel = (helium?['minimal','low','medium','high','xhigh']:['low','medium','high']).includes(level)
+      ? level : helium?'high':AI_DEFAULTS.geminiThinkingLevel;
     const deepSeekModelRaw = String(src.deepSeekModel || AI_DEFAULTS.deepSeekModel).trim();
     const deepSeekModel = AI_DEEPSEEK_MODELS.some(item => item.id === deepSeekModelRaw) ? deepSeekModelRaw : AI_DEFAULTS.deepSeekModel;
     const anthropicModelRaw = String(src.anthropicModel || AI_DEFAULTS.anthropicModel).trim();
@@ -1907,7 +1912,7 @@
     const chatGptSubscriptionConnectionPlatforms=normalizeChatGptSubscriptionConnectionPlatforms(src.chatGptSubscriptionConnectionPlatforms,chatGptSubscriptionConnections,chatGptSubscriptionConnectionNames);
     return {
       provider,
-      model: normalizeGeminiModelId(src.model),
+      model: model,
       apiKey: normalizeAiKey(src.apiKey),
       geminiThinkingLevel,
       firebaseConfig: String(src.firebaseConfig || '').trim(),
@@ -3050,7 +3055,7 @@ const WLOG=(()=>{
   }
 
   function buildGeminiGenerationConfig(cfg, options={}) {
-    const model = normalizeGeminiModelId(cfg.model);
+    const model = normalizeGeminiModelId(cfg.model, cfg.provider);
     const out = { maxOutputTokens: Math.max(1, Number(options.maxOutputTokens || cfg.maxOutputTokens) || cfg.maxOutputTokens) };
     if (options.responseJsonSchema) {
       out.responseMimeType = 'application/json';
@@ -3058,7 +3063,7 @@ const WLOG=(()=>{
     } else if (options.responseMimeType) out.responseMimeType = String(options.responseMimeType);
     // Gemini 3.x는 temperature/top-p/top-k를 낮추지 않고 모델 기본 sampling을 유지합니다.
     if (!AI_GEMINI_KEEP_DEFAULT_SAMPLING_MODELS.has(model)) out.temperature = cfg.temperature;
-    if (/^gemini-(3\.|4-)/.test(model)) out.thinkingConfig = { thinkingLevel: cfg.geminiThinkingLevel };
+    if (model==='gemini-helium'||/^gemini-(3\.|4-)/.test(model)) out.thinkingConfig = { thinkingLevel: cfg.geminiThinkingLevel };
     return out;
   }
 
@@ -3090,7 +3095,7 @@ const WLOG=(()=>{
     if (generation.maxOutputTokens) gc.max_output_tokens = generation.maxOutputTokens;
     if (generation.temperature != null) gc.temperature = generation.temperature;
     if (generation.thinkingConfig?.thinkingLevel) gc.thinking_level = generation.thinkingConfig.thinkingLevel;
-    const body = { model: normalizeGeminiModelId(cfg.model), input: String(userPrompt || ''), store:false };
+    const body = { model: normalizeGeminiModelId(cfg.model, cfg.provider), input: String(userPrompt || ''), store:false };
     if (systemPrompt) body.system_instruction = String(systemPrompt);
     if (Object.keys(gc).length) body.generation_config = gc;
     if (options.responseJsonSchema) body.response_format = { type:'text', mime_type:'application/json', schema:geminiStructuredSchema(options.responseJsonSchema) };
@@ -3113,7 +3118,7 @@ const WLOG=(()=>{
 
   async function callGoogleAiStudio(cfg, systemPrompt, userPrompt, options={}) {
     if (!cfg.apiKey) throw WLOG.tag(new Error('Gemini API Key가 비어 있습니다.'),'AI_NO_CONFIG');
-    const model = normalizeGeminiModelId(cfg.model);
+    const model = normalizeGeminiModelId(cfg.model, cfg.provider);
     const headers = { 'Content-Type':'application/json', 'x-goog-api-key':cfg.apiKey };
     const run = async currentOptions => {
       if (AI_GEMINI_INTERACTIONS_MODELS.has(model)) {
@@ -3152,7 +3157,7 @@ const WLOG=(()=>{
         throw WLOG.tag(Object.assign(new Error(`Firebase App Check 토큰 확인 실패: ${e?.message || e}${hint}`), { code:e?.code || 'AI_APPCHECK', diagnostic:e?.diagnostic, cause:e }),'AI_FIREBASE_SETUP');
       }
     }
-    const model = normalizeGeminiModelId(cfg.model);
+    const model = normalizeGeminiModelId(cfg.model, cfg.provider);
     const location = AI_GEMINI_GLOBAL_LOCATION_MODELS.has(model) ? 'global' : cfg.firebaseLocation;
     const ai = firebase.getAI(app, { backend:new firebase.VertexAIBackend(location) });
     const modelOptions = { model, systemInstruction:String(systemPrompt || ''), generationConfig:buildGeminiGenerationConfig(cfg, options) };
@@ -3262,7 +3267,7 @@ const WLOG=(()=>{
 
   async function callVertexAi(cfg, systemPrompt, userPrompt, options={}) {
     VertexAuth.parse(cfg.vertexServiceAccount);
-    const model = normalizeGeminiModelId(cfg.model);
+    const model = normalizeGeminiModelId(cfg.model, cfg.provider);
     const location = AI_GEMINI_GLOBAL_LOCATION_MODELS.has(model) ? 'global' : normalizeVertexLocation(cfg.vertexLocation);
     const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
     const send = async (currentOptions, force=false) => {
@@ -4918,7 +4923,7 @@ const ExternalReplay=(()=>{
     catch(error){notify('요청 처리 보류 · '+String(error?.message||error),'error',7000);}
   }
 
-  function openAiSettingsDialog(options={}){const s=loadAiSettings(),sub=s.chatGptSubscriptionModels;const d=WUI.openSheet('ai',{saved:s,subscriptionModels:sub,providers:[['ai-studio','AI Studio'],['firebase','Firebase'],['vertex','Vertex (JSON 키)'],['deepseek','DeepSeek'],['anthropic','Claude'],['openai','OpenAI'],['chatgpt-subscription','ChatGPT 구독'],['manual','외부 AI 복붙 (API 없이)']],models:{'ai-studio':AI_GEMINI_MODELS.map(x=>[x,x]),firebase:AI_GEMINI_MODELS.map(x=>[x,x]),vertex:AI_GEMINI_MODELS.map(x=>[x,x]),deepseek:AI_DEEPSEEK_MODELS.map(x=>[x.id,x.label]),anthropic:AI_ANTHROPIC_MODELS.map(x=>[x.id,x.label]),openai:AI_OPENAI_MODELS.map(x=>[x.id,x.label]),'chatgpt-subscription':sub.map(x=>[x.slug,x.name])},showCustom:true,draft:{...aiSettingsDraft(s),key:'',fbAppCheck:'',vx:'',dsKey:'',anKey:'',oaKey:'',gptModelsBusy:false,gptModelsError:'',gptPendingStatus:'',test:''}});if(s.chatGptSubscriptionConnection)setTimeout(()=>refreshChatGptSubscriptionModels(d).catch(()=>{}),0);return d;}
+  function openAiSettingsDialog(options={}){const s=loadAiSettings(),sub=s.chatGptSubscriptionModels;const d=WUI.openSheet('ai',{saved:s,subscriptionModels:sub,providers:[['ai-studio','AI Studio'],['firebase','Firebase'],['vertex','Vertex (JSON 키)'],['deepseek','DeepSeek'],['anthropic','Claude'],['openai','OpenAI'],['chatgpt-subscription','ChatGPT 구독'],['manual','외부 AI 복붙 (API 없이)']],models:{'ai-studio':AI_GEMINI_MODELS.filter(id=>!AI_GEMINI_REPLACEMENTS['ai-studio'][id]).map(x=>[x,x]),firebase:AI_GEMINI_MODELS.filter(id=>!AI_GEMINI_REPLACEMENTS['firebase'][id]).map(x=>[x,x]),vertex:AI_GEMINI_MODELS.filter(id=>!AI_GEMINI_REPLACEMENTS['vertex'][id]).map(x=>[x,x]),deepseek:AI_DEEPSEEK_MODELS.map(x=>[x.id,x.label]),anthropic:AI_ANTHROPIC_MODELS.map(x=>[x.id,x.label]),openai:AI_OPENAI_MODELS.map(x=>[x.id,x.label]),'chatgpt-subscription':sub.map(x=>[x.slug,x.name])},showCustom:true,draft:{...aiSettingsDraft(s),key:'',fbAppCheck:'',vx:'',dsKey:'',anKey:'',oaKey:'',gptModelsBusy:false,gptModelsError:'',gptPendingStatus:'',test:''}});if(s.chatGptSubscriptionConnection)setTimeout(()=>refreshChatGptSubscriptionModels(d).catch(()=>{}),0);return d;}
 
   // ---------------------------------------------------------------------------
   // committed turn 기준 자동 장기기억
@@ -14104,9 +14109,9 @@ const RecallSeat=(()=>{
 function requiredFitFloor(room,required){try{const plan=requiredFitPlan(room,required);return plan.at(plan.steps.length);}catch(error){console.debug('[Wish] required fit skipped',error);return required;}}
 // 선택된 기억 AI 재검토, Gemini B·C1 (b204 recallcost, paid check rc204 1a/1b: the request below is the one that was checked).
 // recallBModel: the model the review asks with in that shape - gemini-3.8-flash for a Gemini connection on gemini-3.8-flash or
-// gemini-4-neon/carbon/argon/hydrogen (C1), '' for every other connection and model (today's requests). The settings stay as saved: the caller sends a
+// gemini-4-neon/carbon/argon/hydrogen and Helium (C1), '' for every other connection and model (today's requests). The settings stay as saved: the caller sends a
 // request-local copy with that model.
-const RECALL_B_MODELS=new Map([['gemini-3.8-flash','gemini-3.8-flash'],['gemini-4-neon','gemini-3.8-flash'],['gemini-4-carbon','gemini-3.8-flash'],['gemini-4-argon','gemini-3.8-flash'],['gemini-4-hydrogen','gemini-3.8-flash']]),RECALL_B_PROVIDERS=new Set(['ai-studio','firebase','vertex']);
+const RECALL_B_MODELS=new Map([['gemini-3.8-flash','gemini-3.8-flash'],['gemini-4-neon','gemini-3.8-flash'],['gemini-4-carbon','gemini-3.8-flash'],['gemini-4-argon','gemini-3.8-flash'],['gemini-4-hydrogen','gemini-3.8-flash'],['gemini-helium','gemini-3.8-flash']]),RECALL_B_PROVIDERS=new Set(['ai-studio','firebase','vertex']);
 const RECALL_B_MAX_CHARS=120000,RECALL_B_MAX_OUTPUT_TOKENS=8192,RECALL_B_KIND_ORDER=new Map([['lore',0],['log',1],['relationship',2]]);
 const RECALL_B_ANSWER_LINE='- JSON {"scores":[{"id":0,"relevance":90,"related":true}]}만 반환한다.';
 const RECALL_B_GUIDE_TAIL='- candidates의 각 후보는 [id, kind, title, text, local_match] 순서의 배열이다. current_state_excerpt는 현재상태 앞부분이다.\n- JSON {"scores":[[0,90,true]]}만 반환한다. 각 항목은 [id, relevance, related] 순서다.';
@@ -24167,7 +24172,7 @@ diff:`<div class="m3-shell">
       <section class="m3-grp"><div class="m3-gt">${ic('key')}연결</div>${field('AI 서비스', selc(D(d, 'provider'), a.provider, d.providers || [['ai-studio', 'Google AI Studio'], ['firebase', 'Firebase AI Logic'], ['vertex', 'Vertex AI (JSON 키)'], ['deepseek', 'DeepSeek API'], ['anthropic', 'Claude'], ['openai', 'OpenAI API'], ['manual', '외부 AI 복붙 (API 없이)']]))}
       ${manual ? manualPanel : gpt ? gptPanel : a.provider === 'firebase' ? firebasePanel : a.provider === 'vertex' ? vertexPanel : ds ? field('DeepSeek API Key', secretInp(D(d, 'dsKey'), a.dsKey || '', sv.deepSeekApiKey ? '저장됨 · 새 키를 넣으면 교체' : '키를 붙여 넣으세요'), '이 브라우저에만 보관하고 백업에는 넣지 않습니다.') + field('Base URL', inp(D(d, 'dsBase'), a.dsBase || '', '', 'text', NO_FILL + ' inputmode="url"')) : an ? field('Claude API Key', secretInp(D(d, 'anKey'), a.anKey || '', sv.anthropicApiKey ? '저장됨 · 새 키를 넣으면 교체' : 'sk-ant-로 시작하는 키를 붙여 넣으세요'), '이 브라우저에만 보관하고 백업에는 넣지 않습니다.') : oa ? field('OpenAI API Key', secretInp(D(d, 'oaKey'), a.oaKey || '', sv.openAiApiKey ? '저장됨 · 새 키를 넣으면 교체' : 'OpenAI API 키를 붙여 넣으세요'), '이 브라우저에만 보관하고 백업에는 넣지 않습니다.') : field('Gemini API Key', secretInp(D(d, 'key'), a.key || '', sv.apiKey ? '저장됨 · 새 키를 넣으면 교체' : 'AIza로 시작하는 키를 붙여 넣으세요'), '이 브라우저에만 보관하고 백업에는 넣지 않습니다.')}</section>
       ${manual ? '<div hidden>' : ''}<section class="m3-grp"><div class="m3-gt">${ic('spark')}모델 · 생성</div>
-      ${gpt ? `<div class="m3-grid2">${field('모델',selc(D(d,'gptModel'),a.gptModel,models.length?models:[[a.gptModel||'',a.gptModel||'모델 목록을 먼저 확인하세요']]))}${field('기억 추출·재구축 추론 강도',selc(D(d,'gptEffort'),a.gptEffort,gptEfforts.length?gptEfforts:[['medium','보통']]))}</div><p class="m3-muted">계정별 모델 목록은 로컬 브리지에서 조회합니다. 구독 호출·토큰 사용량은 비용 미상으로 별도 집계하며 API 달러 비용에 합치지 않습니다.</p>` : ds ? `<div class="m3-grid2">${field('DeepSeek 모델', selc(D(d, 'dsModel'), a.dsModel, models.length ? models : [[a.dsModel, a.dsModel]]))}${field('기억 추출·재구축 추론', selc(D(d, 'dsThinking'), a.dsThinking, [['1', '켜기'], ['0', '끄기']]))}</div>${d.showCustom ? field('커스텀 모델 ID · 서드파티 전용', inp(D(d, 'dsCustom'), a.dsCustom || '', '', 'text', NO_FILL)) : ''}` : `<div class="m3-grid2">${field('모델', selc(D(d, oa ? 'oaModel' : an ? 'anModel' : 'model'), oa ? normalizeOpenAiModel(a.oaModel) : an ? a.anModel : a.model, models.length ? models : [[a.model, a.model]]))}${field('기억 추출·재구축 추론 강도', selc(D(d, oa ? 'oaThinking' : 'thinking'), oa ? normalizeOpenAiReasoningEffort(a.oaThinking,a.oaModel) : a.thinking, oa ? [...(normalizeOpenAiModel(a.oaModel)==='gpt-6-luna'?[['none','끄기']]:[]),['low','낮음'],['medium','보통'],['high','높음']] : d.thinkingOptions || [['low', '낮음'], ['medium', '보통'], ['high', '높음']]))}</div>`}
+      ${gpt ? `<div class="m3-grid2">${field('모델',selc(D(d,'gptModel'),a.gptModel,models.length?models:[[a.gptModel||'',a.gptModel||'모델 목록을 먼저 확인하세요']]))}${field('기억 추출·재구축 추론 강도',selc(D(d,'gptEffort'),a.gptEffort,gptEfforts.length?gptEfforts:[['medium','보통']]))}</div><p class="m3-muted">계정별 모델 목록은 로컬 브리지에서 조회합니다. 구독 호출·토큰 사용량은 비용 미상으로 별도 집계하며 API 달러 비용에 합치지 않습니다.</p>` : ds ? `<div class="m3-grid2">${field('DeepSeek 모델', selc(D(d, 'dsModel'), a.dsModel, models.length ? models : [[a.dsModel, a.dsModel]]))}${field('기억 추출·재구축 추론', selc(D(d, 'dsThinking'), a.dsThinking, [['1', '켜기'], ['0', '끄기']]))}</div>${d.showCustom ? field('커스텀 모델 ID · 서드파티 전용', inp(D(d, 'dsCustom'), a.dsCustom || '', '', 'text', NO_FILL)) : ''}` : `<div class="m3-grid2">${field('모델', selc(D(d, oa ? 'oaModel' : an ? 'anModel' : 'model'), oa ? normalizeOpenAiModel(a.oaModel) : an ? a.anModel : a.model, models.length ? models : [[a.model, a.model]]))}${field('기억 추출·재구축 추론 강도', selc(D(d, oa ? 'oaThinking' : 'thinking'), oa ? normalizeOpenAiReasoningEffort(a.oaThinking,a.oaModel) : a.thinking, oa ? [...(normalizeOpenAiModel(a.oaModel)==='gpt-6-luna'?[['none','끄기']]:[]),['low','낮음'],['medium','보통'],['high','높음']] : !an&&a.model==='gemini-helium' ? [['minimal','최소'],['low','낮음'],['medium','보통'],['high','높음'],['xhigh','매우 높음']] : d.thinkingOptions || [['low', '낮음'], ['medium', '보통'], ['high', '높음']]))}</div>`}
       </section>
       <p class="m3-muted">추출·재구축·자료 변환은 선택한 설정을 사용합니다. 후보 선별·색인·연결 테스트는 낮음으로 실행합니다. DeepSeek 추론 OFF는 유지하며, 사용자 지정 서버에서는 해당 보조 작업의 추론을 끕니다. 임베딩 의미검색은 별도입니다.</p>${manual ? '</div>' : ''}
       <div class="m3-status ${a.test === 'ok' ? 'm3-ok' : a.test === 'busy' ? 'm3-busy' : a.test === 'err' ? 'm3-err' : ''}" aria-live="polite">${ic(manual || a.test === 'ok' ? 'check' : 'alert')}<span>${manual ? '외부 AI 복붙은 연결 테스트가 없습니다 · 저장하면 바로 사용합니다.' : a.test === 'busy' ? `연결 테스트 중${dots}` : a.test === 'ok' ? '연결 성공 · 저장을 눌러야 유지됩니다' : a.test === 'err' ? esc(a.testMsg || '연결 실패') : '연결 테스트는 소량의 API를 사용합니다.'}</span></div>`,
@@ -24600,7 +24605,15 @@ ${open ? `<div class="wp-err-body"><div class="wp-err-row"><span>원인</span><p
   const paintLater = new Map();
   function schedulePaint(key){ clearTimeout(paintLater.get(key)); paintLater.set(key, setTimeout(() => { paintLater.delete(key); paint(false); }, 200)); }
   function setKey(key, v, lazy) {
-    if (key.startsWith('@')) { const dot = key.indexOf('.'), d = findDlg(key.slice(1, dot)); if (d&&!d.busy) {const field=key.slice(dot+1);if(d.type==='guideLibrary'){WishGuideLibrary.bind(d,field,v);paint(false);return;}if(d.type==='promptGuide'&&field==='selected')WishPromptGuides.select(d,v);else setDeep(d.draft,field,v);if(d.type==='relationshipReview'){if(field.startsWith('edit.'))d.draft.reviewed=false;if(field==='category')d.draft.limit=30;}if(['personDossier','search'].includes(d.type)&&['person','category'].includes(field))d.draft.limit=40;if(d.type==='roomCopy')d.preview=null;if(d.type==='secondaryReview'){if(field.startsWith('pick.')||field.startsWith('edit.'))d.draft.reviewed=false;if(['filter','category','query'].includes(field))d.draft.limit=30;}} const fld = key.slice(dot + 1); if (lazy === false && !['filter', 'category', 'query', 'person', 'selected', 'sourceQuery', 'group'].includes(fld) && !fld.startsWith('pick.')) schedulePaint(key); else paint(false); return; }
+    if (key.startsWith('@')) { const dot = key.indexOf('.'), d = findDlg(key.slice(1, dot)); if (d&&!d.busy) {const field=key.slice(dot+1);if(d.type==='guideLibrary'){WishGuideLibrary.bind(d,field,v);paint(false);return;}if(d.type==='promptGuide'&&field==='selected')WishPromptGuides.select(d,v);else setDeep(d.draft,field,v);
+      if(d.type==='ai'&&(field==='provider'||field==='model')){
+        const a=d.draft;
+        a.model=normalizeGeminiModelId(a.model,a.provider);
+        if(a.model==='gemini-helium'&&['ai-studio','vertex'].includes(a.provider)){
+          if(field==='model')a.thinking='high';
+        }else if(['minimal','xhigh'].includes(a.thinking))a.thinking='medium';
+      }
+      if(d.type==='relationshipReview'){if(field.startsWith('edit.'))d.draft.reviewed=false;if(field==='category')d.draft.limit=30;}if(['personDossier','search'].includes(d.type)&&['person','category'].includes(field))d.draft.limit=40;if(d.type==='roomCopy')d.preview=null;if(d.type==='secondaryReview'){if(field.startsWith('pick.')||field.startsWith('edit.'))d.draft.reviewed=false;if(['filter','category','query'].includes(field))d.draft.limit=30;}} const fld = key.slice(dot + 1); if (lazy === false && !['filter', 'category', 'query', 'person', 'selected', 'sourceQuery', 'group'].includes(fld) && !fld.startsWith('pick.')) schedulePaint(key); else paint(false); return; }
     if (key === 'ui.search') { S.search = v; for(const d of S.dialogs)if(d.type==='search')d.draft.limit=40; if (lazy === false) schedulePaint('ui.search'); else paint(false); return; }
     const i = key.indexOf(':'), base = i < 0 ? key : key.slice(0, i), sub = i < 0 ? undefined : key.slice(i + 1), fn = AD.bind && AD.bind[base];
     if (typeof fn !== 'function') { console.warn('[WUI] 연결 안 된 값', base); toast(`아직 연결 안 된 설정: ${base}`, 'warn'); return; }
@@ -26029,7 +26042,7 @@ WUIAutoSave.install();
 (function () {
   'use strict';
 
-  const PATCH_VERSION = '0.2.26-hap-gpt';
+  const PATCH_VERSION = '0.2.27-hap-gpt';
   const SUPPORTED_CORE_MAJOR = 2;
   const VERIFIED_CORE_VERSION = '2.0.5';
   const BACKUP_ENGINE = 'native';
