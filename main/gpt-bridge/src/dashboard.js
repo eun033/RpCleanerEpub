@@ -554,6 +554,7 @@ function render(redrawJobs=true){
   buttonFace(el('pause'),state.settings.paused?'요청 재개':'요청 일시정지');el('restart').disabled=!state.can_restart||state.restart_busy||!!pendingRecovery()||reconnecting;
   renderLocal();renderAccount();renderUpdate();serverState('정상','online');el('usage5Meter').hidden=false;updateMeter('usage5',state.calls.five_hours,state.settings.max_calls_5h);el('usage7Meter').hidden=!state.usage_windows?.week;if(state.usage_windows?.week)updateMeter('usage7',state.usage_windows.week.calls,state.settings.max_calls_7d);updateWeekUsage();updateTokens();if(redrawJobs)renderJobs();else el('jobsPaused').hidden=!state.settings.paused;
   el('usageReset').disabled=usageResetDisabled();
+  el('rollingLimit').textContent='최근 7일 보호 한도 '+state.calls.seven_days+'/'+state.settings.max_calls_7d+'회 · ';
   el('usageResetInfo').textContent=state.usage_reset_at?' · '+formatDateTime(state.usage_reset_at)+' 초기화 이후 집계':'';
 
 }

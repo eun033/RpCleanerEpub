@@ -237,8 +237,7 @@ export class JobBridge {
     }
     return next;
   }
-  remainingCalls(){
-    const count=this.counts();
+  remainingCalls(count=this.counts()){
     return Math.min(this.settings.max_calls_5h-count.five_hours,this.settings.max_calls_7d-count.seven_days);
   }
   async testParallel(input){
@@ -276,11 +275,11 @@ export class JobBridge {
     while(!this.trial&&!this.closed&&!this.settings.paused&&!this.resettingUsage&&this.active.size<this.limit){
       const job=this.nextJob();
       if(!job)return;
-      const remaining=this.remainingCalls();
+      const counts=this.counts(),remaining=this.remainingCalls(counts);
       // A preparing job reserves a call until it starts (counts) or is cancelled.
       const reserved=[...this.active.keys()].filter(id=>this.jobs.get(id).status==='queued').length;
       if(remaining>0&&remaining<=reserved)return;
-      this.start(job,remaining<=0);
+      this.start(job,remaining<=0?counts:null);
     }
   }
   start(job,blocked){
@@ -302,7 +301,11 @@ export class JobBridge {
     let timeout,sent=false;
     try{
       if(blocked){
-        job.status='blocked_budget';job.message='브리지에 설정한 호출 횟수에 도달했습니다. 공식 구독 잔여량과는 별개입니다.';
+        const limits=[];
+        if(blocked.five_hours>=this.settings.max_calls_5h)limits.push(`최근 5시간 ${blocked.five_hours}/${this.settings.max_calls_5h}회`);
+        if(blocked.seven_days>=this.settings.max_calls_7d)limits.push(`최근 7일 ${blocked.seven_days}/${this.settings.max_calls_7d}회`);
+        job.status='blocked_budget';
+        job.message=`요청 당시 브리지 보호 한도에 도달했습니다(${limits.join(', ')}). 공식 구독 잔여량과는 별개입니다.`;
         return;
       }
       job.preparing_at=this.now();
