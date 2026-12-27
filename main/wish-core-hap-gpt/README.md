@@ -1,8 +1,12 @@
-# 🪽🐡🪨 Wish RP Core HAP-gpt 0.2.30
+# 🪽🐡🪨 Wish RP Core HAP-gpt 0.2.33
 
 Wish Core 2.0.5와 HAP 기능에 `ChatGPT 구독` 공급자를 추가한 단일 userscript다. ChatGPT 구독 호출은 같은 기기에서 실행하는 GPT 브리지가 담당한다. Android Termux를 기본 설치 경로로 사용하며 Windows Git 실행도 지원한다.
 
-현재 userscript 배포 버전은 HAP-gpt 0.2.30이다. GPT 브리지는 별도 `main/gpt-bridge` 배포를 사용한다.
+현재 userscript 배포 버전은 HAP-gpt 0.2.33이다. GPT 브리지는 별도 `main/gpt-bridge` 배포를 사용한다.
+
+0.2.33은 외부 AI 자유 압축의 목표 축소율에 30%를 추가했다. TXT 내보내기 및 GPT 브리지에서 30%·40%·50%를 선택할 수 있으며, 기본값은 40%로 유지한다.
+
+0.2.32는 [중요도·묵은 내용 압축 지침](API_MEMORY_GUIDE_IMPORTANCE_COMPRESSION.md)을 「현재상태 · 날짜별 사건 · 자료」의 내장 기본 지침으로 채택했다. 0.2.31에서 적용한 현재상태·날짜별 사건의 간결한 음슴체 규칙도 유지한다. 기존 사용자 지정 지침은 보존한다.
 
 0.2.30에서 Firebase AI Logic에 Gemini Helium을 추가했다. AI Studio와 Vertex는 0.2.27부터 지원한다. AI Studio의 기존 Argon 설정은 Carbon으로 이관하며 Firebase와 Vertex의 Argon은 유지한다.
 
@@ -50,7 +54,7 @@ Firebase 업로드는 기존 2분 고정 대기에서 용량에 따라 2~15분 �
 
 0.2.9는 백업·복원·로컬 데이터 정리 목록에서 서버 조회가 404인 방에 `[삭제된 방]`을 표시한다. 백업·복원 방 목록은 최근 업데이트순(시각이 없으면 생성일순)으로 표시한다. 복원 중 404로 처리할 수 없는 방은 전용 자료와 함께 건너뛰고 나머지만 복원하며 제외 개수를 알린다. 제외된 방의 기존 로컬 자료와 주입 복구 기록은 보존한다. 인증·권한·통신 오류는 삭제로 판정하지 않는다.
 
-중요 내용은 남기고 오래되어 해결된 반복 과정부터 줄이는 보강 지침은 실행판과 분리해 [복사용 Markdown](API_MEMORY_GUIDE_IMPORTANCE_COMPRESSION.md)에 보관한다. 파일 본문 전체를 그대로 복사해 사용할 수 있다.
+중요 내용은 남기고 오래되어 해결된 반복 과정부터 줄이는 [복사용 Markdown](API_MEMORY_GUIDE_IMPORTANCE_COMPRESSION.md)은 0.2.32부터 내장 기본 기억 지침의 바탕으로 사용한다. Markdown 원문도 그대로 보관한다.
 
 기존 Core·Cloud Patch·HAP은 끄고 HAP-gpt 하나만 사용한다. 기존 AI Studio·Firebase·Vertex·DeepSeek·Claude·OpenAI API·외부 AI 설정은 보존되며, ChatGPT 구독 실패 시 다른 유료 API로 자동 전환하지 않는다.
 
@@ -72,7 +76,7 @@ Firebase와 Google Drive 백업 복원 창 하단에 중복으로 붙던 기존 
 
 ## 1. HAP-gpt 설치
 
-[HAP-gpt 0.2.30 설치 파일](https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js)을 Tampermonkey로 연다.
+[HAP-gpt 0.2.33 설치 파일](https://raw.githubusercontent.com/eun033/RpCleanerEpub/refs/heads/main/main/wish-core-hap-gpt/Wish_RP_Core_HAP_GPT.user.js)을 Tampermonkey로 연다.
 
 설치 파일의 `@updateURL`과 `@downloadURL`도 위 공개 주소를 사용한다.
 
@@ -105,9 +109,9 @@ GPT 브리지는 HAP-gpt userscript와 분리해 [GPT 브리지 배포 폴더](h
 
 ChatGPT 구독 요청에만 `Wish HAP-gpt`·방 이름·작업명을 로컬 표시용 정보로 붙여 브리지 최근 작업에서 확인할 수 있다. 이 정보는 OpenAI 요청 본문이나 다른 AI 공급자 호출에 넣지 않는다.
 
-## 5. 2차 재구축 40% 이상 축소
+## 5. 2차 재구축 30% 이상 축소
 
-`자료 관리 → 2차 재구축 (40% 이상 축소 목표)`에서 **① 지침 + TXT 받기**를 누른다. 목표 축소율은 40% 또는 50%를 선택한다. 받은 TXT를 새 AI 대화에 첨부하거나 HAP-gpt의 GPT 전송 버튼으로 보낸 뒤, 결과 JSON을 **② 결과 JSON 가져오기**로 연다.
+`자료 관리 → 외부 AI로 2차 재구축 (30% 이상)`에서 **지침 + TXT 받기**를 누른다. 목표 축소율은 30%, 40%, 50% 중 선택한다(기본값 40%). 받은 TXT를 새 AI 대화에 첨부하거나 HAP-gpt의 GPT 브리지 전송 버튼으로 보낸 뒤, 결과 JSON을 **JSON 가져오기**로 연다.
 
 적용 화면에서 원문과 결과를 비교하고 실제로 바꿀 항목만 선택한다. 이 작업은 저장 원문을 교체하므로 적용 직전 원본을 자동 보관한다. **교체 전 원본 보관함**에서 최근 5회 원본을 내려받거나 복원할 수 있다. 연표는 AI가 참고만 하며 수정하지 않는다. 기타/OOC는 내보내기 창에서 포함 여부를 선택한다.
 
