@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crack Log Backup
 // @namespace    local.crack.log-backup
-// @version      0.6.2
+// @version      0.7.3
 // @description  현재 채팅방과 선택한 전체 채팅방의 대화록을 로컬에 백업합니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
@@ -10,7 +10,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '0.6.2';
+  const VERSION = '0.7.3';
   const BASE = 'https://crack-api.wrtn.ai';
   const PREFIX = 'crack-log-backup:v1:';
   const FORMAT = ['txt', 'html', 'md', 'json', 'epub'];
@@ -18,7 +18,7 @@
     excludePrologue: true, wish: true, lore: true, imageMarkdown: true, imageUrls: true,
     comments: true, blankLines: true, markdown: false, profile: false, userNote: false,
     memories: false, alts: false, ooc: true, formats: Object.freeze(['txt']), code: 'keep', split: false,
-    splitSize: 1000, zip: true
+    splitSize: 1000, zip: true, archive: false, archiveImages: false
   });
   const TEXT = new TextEncoder();
   const idOf = v => String(typeof v === 'string' ? v : v?._id ?? v?.id ?? '');
@@ -53,10 +53,15 @@
     const wanted=Array.isArray(saved.formats)?saved.formats:[saved.format];
     o.formats=FORMAT.filter(f=>wanted.includes(f));
     if(!o.formats.length)o.formats=['txt'];
+    o.archive = o.archive === true;
+    o.archiveImages = o.archiveImages === true;
     delete o.format;delete o.stats;
     if (!['keep','fences','blocks'].includes(o.code)) o.code='keep';
     o.splitSize = Math.max(10, Math.min(100000, Math.trunc(Number(o.splitSize)||1000)));
     return o;
+  }
+  function archiveJobOptions(opts, delivery, scope) {
+    return opts.archive ? {delivery:'zip',scope:'full'} : {delivery,scope};
   }
   function options(){return normalizeOptions(readLocal('options', {}));}
   // Numbering is stable per normalized, filename-safe title and room ID.
@@ -308,35 +313,41 @@
     const date=validId(id)?new Date(parseInt(id.slice(0,8),16)*1000).toISOString():null;
     return {id,role:m.role,content:cleanText(m.content,o),model:m.crackerModel||'',createdAt:date,images:o.imageUrls?[]:[...new Set(urls)]};
   }
+  const validTurnId=id=>typeof id==='string'&&id.length>0&&id.length<=200;
   function checkpointValid(h){
     const c=h?.checkpoint;
-    return !!(c&&c.version===1&&Number.isSafeInteger(c.count)&&c.count>=0&&c.count===h.count&&typeof c.lastTurnId==='string'&&c.lastTurnId.length<=200&&typeof c.digest==='string'&&/^[0-9a-f]{64}$/.test(c.digest));
+    if(!c||!Number.isSafeInteger(c.count)||c.count<0||c.count!==h.count||!validTurnId(c.lastTurnId))return false;
+    if(c.version===3)return c.count===0?c.userTurnId===null:validTurnId(c.userTurnId);
+    return [1,2].includes(c.version)&&typeof c.digest==='string'&&/^[0-9a-f]{64}$/.test(c.digest);
   }
-  function checkpointMessage(m){
-    if(!m)return null;
-    const urls=[];
-    for(const list of [m.situationImages,m.images,m.imageUrls])if(Array.isArray(list))for(const item of list){
-      const u=typeof item==='string'?item:item?.url||item?.imageUrl||item?.src;
-      if(typeof u==='string'&&/^https?:\/\//i.test(u))urls.push(u);
-    }
-    return [idOf(m),String(m.turnId||''),String(m.parentTurnId||''),m.role,String(m.content??''),String(m.crackerModel||''),[...new Set(urls)]];
+  function sameCheckpoint(a,b){
+    if(!checkpointValid(a)||!checkpointValid(b))return false;
+    const left=a.checkpoint,right=b.checkpoint;
+    return left.version===right.version&&left.count===right.count&&left.lastTurnId===right.lastTurnId&&
+      (left.version===3?left.userTurnId===right.userTurnId:left.digest===right.digest);
   }
-  async function makeCheckpoint(thread,signal){
+  class FullBackupRequired extends Error {}
+  function makeCheckpoint(thread,signal){
     guard(signal);
-    if(!globalThis.crypto?.subtle)return null;
-    const canonical=thread.map(t=>[t.no,!!t.prologue,checkpointMessage(t.user),t.replies.map(checkpointMessage),[...t.alts].sort((a,b)=>String(a.turnId).localeCompare(String(b.turnId))).map(checkpointMessage)]);
-    const tail=thread.at(-1),last=tail?(tail.replies.at(-1)||tail.user):null;
-    const result=await globalThis.crypto.subtle.digest('SHA-256',TEXT.encode(JSON.stringify(canonical)));guard(signal);
-    return {version:1,count:thread.filter(t=>!t.prologue).length,lastTurnId:String(last?.turnId||idOf(last)||''),digest:Array.from(new Uint8Array(result),b=>b.toString(16).padStart(2,'0')).join('')};
+    const tail=thread.at(-1),leaf=tail?.replies.at(-1)||tail?.user;
+    if(!leaf)return null;
+    return {version:3,count:tail.no,userTurnId:tail.user?.turnId??null,lastTurnId:leaf.turnId};
   }
-  async function incrementalRange(thread,h,signal){
-    if(!checkpointValid(h))throw new Error('검증된 백업 기준이 없습니다. 먼저 전체 저장을 해 주세요.');
-    const c=h.checkpoint,count=thread.filter(t=>!t.prologue).length;
-    if(count<c.count)throw new Error('이전 대화가 삭제되었거나 지정된 턴 수보다 적습니다. 전체 저장을 해 주세요.');
-    const prefix=thread.filter(t=>t.prologue||t.no<=c.count);
-    const actual=await makeCheckpoint(prefix,signal);
-    if(!actual||actual.digest!==c.digest||actual.lastTurnId!==c.lastTurnId)throw new Error('이전 대화 수정·리롤·삭제 또는 검증 실패가 감지되었습니다. 전체 저장을 해 주세요.');
-    return count===c.count?null:{from:c.count+1,to:count};
+  function incrementalRange(thread,h,signal){
+    guard(signal);
+    if(!checkpointValid(h))throw new FullBackupRequired('저장해 둔 기준이 없습니다. 전체 저장을 해 주세요.');
+    const c=h.checkpoint;
+    // Chat Tool anchors by the user turn (or prologue), and includes it again when its last reply changed.
+    // Older Log Backup records have only the leaf ID. Resolve it from a reply or a retained alternate.
+    const saved=c.version===3
+      ? thread.find(t=>c.userTurnId===null?t.prologue:t.user?.turnId===c.userTurnId)
+      : thread.find(t=>t.user?.turnId===c.lastTurnId||
+          t.replies.some(m=>m.turnId===c.lastTurnId)||t.alts.some(m=>m.turnId===c.lastTurnId));
+    if(!saved)throw new FullBackupRequired('저장해 둔 턴을 현재 대화에서 찾지 못했습니다. 전체 저장을 해 주세요.');
+    const lastReply=saved.replies.at(-1);
+    const from=saved.no+(lastReply&&lastReply.turnId!==c.lastTurnId?0:1);
+    const to=thread.at(-1).no;
+    return from<=to?{from,to}:null;
   }
   function cleanThread(turns,o){
     return turns.filter(t=>!o.excludePrologue||!t.prologue).map(t=>({no:t.no,prologue:t.prologue,user:t.user?msg(t.user,o):null,replies:t.replies.map(m=>msg(m,o)),alts:o.alts?t.alts.map(m=>msg(m,o)):[]}));
@@ -468,8 +479,226 @@
     if(format==='epub')return epub(meta,turns,signal);
     return new Blob(['<!doctype html><html lang="ko"><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>'+esc(meta.title)+'</title><style>body{font:16px/1.75 system-ui,sans-serif;max-width:840px;margin:auto;padding:24px;color:#242424;background:#fff}pre{white-space:pre-wrap}.turn{border-top:1px solid #ddd;padding:18px 0}article{margin:14px 0;padding:12px;background:#f4f6f5;border-radius:8px}h3{font-size:13px;color:#43635a}p{overflow-wrap:anywhere}input{width:100%;padding:10px;box-sizing:border-box} @media(prefers-color-scheme:dark){body{color:#eee;background:#171b1a}article{background:#252c29}h3{color:#9dd8c4}}</style><h1>'+esc(meta.title)+'</h1><pre>'+esc(h)+'</pre><label>대화 검색 <input id="q" type="search"></label>',...turns.map(t=>htmlTurn(t)),'<script>document.getElementById("q").addEventListener("input",e=>{let q=e.target.value.toLowerCase();document.querySelectorAll(".turn").forEach(t=>t.hidden=!t.textContent.toLowerCase().includes(q));});</script></html>'],{type:'text/html;charset=utf-8'});
   }
-  async function buildFiles(room,detail,raw,opts,number,now,profile,memories,signal,incremental=null){
-    const selection=incremental?raw.filter(t=>!t.prologue&&t.no>=incremental.from&&t.no<=incremental.to):raw;
+
+  const ZIP_LIMIT = 512 * 1024 * 1024;
+  const ARCHIVE_LIMIT_MESSAGE = 'ZIP 메모리 안전 한도 512MB 초과. 더 적은 채팅방을 선택하거나 이미지 저장을 끄고 다시 시도해 주세요.';
+  const IMAGE_LIMIT = 12 * 1024 * 1024;
+  const IMAGE_TYPES = new Map([
+    ['image/png', ['png', /^\x89PNG\r\n\x1a\n/]],
+    ['image/jpeg', ['jpg', /^\xff\xd8\xff/]],
+    ['image/gif', ['gif', /^GIF8[79]a/]],
+    ['image/webp', ['webp', /^RIFF[\s\S]{4}WEBP/]],
+    ['image/avif', ['avif', /^[\s\S]{4}ftyp(?:avif|avis)/]]
+  ]);
+  function archiveImageUrl(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+          !/(?:^|\.)wrtn\.ai$/.test(url.hostname)) return null;
+      url.hash = '';
+      return url.href;
+    } catch { return null; }
+  }
+  async function fetchArchiveImage(url, signal, request = fetch, timeout = 10000) {
+    guard(signal);
+    const target = archiveImageUrl(url);
+    if (!target) return {error:'허용되지 않은 이미지 주소'};
+    for (let attempt=0; attempt<2; attempt++) {
+      guard(signal);
+      const controller = new AbortController();
+      const stop = () => controller.abort(signal.reason);
+      signal?.addEventListener('abort', stop, {once:true});
+      const timeoutId = setTimeout(() => controller.abort(), timeout);
+      let response, reader, finished = false;
+      try {
+        response = await request(target, {
+          credentials:'omit', redirect:'error', referrerPolicy:'no-referrer', signal:controller.signal
+        });
+        if (!response.ok) {
+          if (!attempt && [500, 502, 503, 504].includes(response.status)) continue;
+          return {error:'HTTP '+response.status};
+        }
+        const mime = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (!IMAGE_TYPES.has(mime)) return {error:'지원하지 않는 이미지 형식'};
+        if (Number(response.headers.get('content-length')) > IMAGE_LIMIT) return {error:'이미지 용량 한도 초과'};
+        if (!response.body) return {error:'이미지 본문 없음'};
+        reader = response.body.getReader();
+        const chunks = [];
+        let size = 0;
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) { finished = true; break; }
+          size += value.byteLength;
+          if (size > IMAGE_LIMIT) return {error:'이미지 용량 한도 초과'};
+          chunks.push(value);
+        }
+        guard(signal);
+        guard(controller.signal);
+        const data = new Blob(chunks, {type:mime});
+        const prefix = new Uint8Array(await data.slice(0, 16).arrayBuffer());
+        const [extension, signature] = IMAGE_TYPES.get(mime);
+        if (!signature.test(String.fromCharCode(...prefix))) return {error:'이미지 내용과 MIME 불일치'};
+        return {data, extension};
+      } catch {
+        guard(signal);
+        if (!controller.signal.aborted) return {error:'네트워크 또는 CORS 오류'};
+        if (attempt) return {error:'이미지 요청 시간 초과'};
+      } finally {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', stop);
+        if (!finished) controller.abort();
+      }
+    }
+  }
+  async function archiveImageDataUrl(blob, prefix, signal) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    guard(signal);
+    if (typeof bytes.toBase64 === 'function') return prefix+bytes.toBase64();
+    const chunks = [];
+    // Each chunk except the last must be divisible by 3 so padding only appears at the end.
+    const size = 24 * 1024;
+    for (let i=0; i<bytes.length; i+=size) {
+      guard(signal);
+      chunks.push(btoa(String.fromCharCode(...bytes.subarray(i,i+size))));
+    }
+    return prefix+chunks.join('');
+  }
+  function archiveMessage(raw, opts, assets, turn) {
+    const m = msg(raw, opts.archiveImages ? {...opts,imageMarkdown:false,imageUrls:false} : opts);
+    const attached = new Set(m.images);
+    const inline = new Set();
+    function image(value) {
+      const url = archiveImageUrl(value) || value;
+      if (!assets.has(url)) assets.set(url, {index:assets.size+1, turns:new Set(), uses:0});
+      const asset = assets.get(url);
+      asset.turns.add(turn);
+      asset.uses++;
+      return asset;
+    }
+    const parts = [];
+    if (opts.archiveImages) {
+      const matches = new RegExp(IMAGE_MD.source+'|'+IMG_URL.source, 'gi');
+      let start = 0;
+      for (const match of m.content.matchAll(matches)) {
+        parts.push(m.content.slice(start, match.index));
+        const url = /^https?:/i.test(match[0])
+          ? match[0] : (match[0].match(/!\[[^\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))*)\)/)?.[1].trim().match(/^<?([^\s<>]+)>?/)?.[1] || '');
+        inline.add(archiveImageUrl(url) || url);
+        parts.push(image(url));
+        start = match.index + match[0].length;
+      }
+      parts.push(m.content.slice(start));
+      for (const url of attached) if (!inline.has(archiveImageUrl(url) || url)) parts.push(image(url));
+    } else {
+      parts.push(messageText(m));
+    }
+    return parts;
+  }
+  function renderArchive(meta, turns) {
+    const label = no => no===0 ? '프롤로그' : no+'턴';
+    const groups = [];
+    for (let i=0; i<turns.length; i+=20) {
+      const group = turns.slice(i,i+20);
+      const first = label(group[0].no), last = label(group.at(-1).no);
+      groups.push('<details><summary>'+first+(first===last?'':' ~ '+last)+'</summary><ul>'+
+        group.map(t=>'<li><a href="#turn-'+t.no+'">'+label(t.no)+'</a></li>').join('')+'</ul></details>');
+    }
+    const sections = turns.map(t=>'<section id="turn-'+t.no+'"><h2>'+label(t.no)+'</h2>'+
+      t.messages.map(({role, parts})=>'<article><h3>'+esc(role)+'</h3><div class="prose">'+
+        parts.map(part=>typeof part==='string' ? esc(part) : part.path
+          ? '<img src="'+esc(part.path)+'" srcset="'+part.dataUrl+' 1x" alt="상황 이미지" loading="lazy" decoding="async">'
+          : '<span class="missing">오프라인 이미지 없음 · '+esc(part.error)+'</span>').join('')+'</div></article>').join('')+'</section>');
+    const extras = [];
+    if (meta.profile) extras.push(['대화 프로필',meta.profile.name+'\n'+meta.profile.information]);
+    if (meta.userNote) extras.push(['유저노트',meta.userNote]);
+    if (meta.memories?.length) extras.push(['장기기억',meta.memories.map(m=>[m.title,m.summary].filter(Boolean).join(' · ')).join('\n\n')]);
+    return new Blob(['<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data: file:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
+      '<title>'+esc(meta.title)+'</title><style>',
+      'html{color-scheme:light;--paper:#f8f5ee;--ink:#28251f;--line:#c8beac;--accent:#59432b;--size:1.12rem;--leading:1.85}',
+      'html:has(#night:checked){color-scheme:dark;--paper:#201f23;--ink:#f1e8da;--line:#716659;--accent:#e9c99d}',
+      'html:has(#large:checked){--size:1.38rem}html:has(#airy:checked){--leading:2.28}',
+      'body{margin:0;background:var(--paper);color:var(--ink);font-family:system-ui,sans-serif;overflow-wrap:anywhere}',
+      'main{box-sizing:border-box;width:min(100%,48rem);margin:auto;padding:clamp(1rem,5vw,3rem)}',
+      'header{text-align:center;padding:clamp(2rem,10vw,6rem) 0;border-block:1px solid var(--line)}',
+      'h1{font:700 clamp(2rem,7vw,3.5rem)/1.2 Georgia,serif;margin:.7em 0}.controls{display:flex;flex-wrap:wrap;gap:.4rem 1.1rem;margin:1rem 0}',
+      '.controls label{min-height:2.75rem;display:flex;align-items:center;gap:.35rem}a,h3{color:var(--accent)}',
+      'nav ul{display:flex;flex-wrap:wrap;list-style:none;padding:0;gap:.25rem .9rem}nav a{display:inline-block;padding:.45rem .25rem}',
+      'summary{cursor:pointer;padding:.6rem 0}section{border-top:1px solid var(--line);margin-top:2.5rem;scroll-margin-top:1rem}',
+      'article{margin:1.75rem 0}h3{font-size:.86rem;margin:0 0 .65rem}.prose{white-space:pre-wrap;font:var(--size)/var(--leading) Georgia,"Batang",serif}',
+      'img,.missing{display:block;margin:.7rem 0;max-width:100%;height:auto}.missing{font:1rem/1.5 system-ui,sans-serif;color:var(--accent)}',
+      '</style></head><body><main><header><p>'+esc(meta.work)+'</p><h1>'+esc(meta.title)+'</h1><p>'+esc(meta.turnCount)+'턴 · <time datetime="'+esc(meta.savedAt)+'">'+esc(meta.savedAt.slice(0,10))+'</time></p></header>',
+      '<div class="controls" role="group" aria-label="읽기 설정"><label><input type="checkbox" id="large"> 큰 글자</label><label><input type="checkbox" id="airy"> 넓은 줄간격</label><label><input type="checkbox" id="night"> 어두운 배경</label></div>',
+      '<nav aria-label="목차"><h2>목차</h2>',...groups,'</nav>',
+      ...extras.map(([name, value])=>'<details><summary>'+esc(name)+'</summary><div class="prose">'+esc(value)+'</div></details>'),
+      ...sections,'</main></body></html>'],{type:'text/html;charset=utf-8'});
+  }
+  async function buildArchive(meta, raw, opts, base, signal, budget = ZIP_LIMIT, fetchImage = fetchArchiveImage) {
+    const assets = new Map();
+    const turns = [];
+    for (const t of raw) {
+      guard(signal);
+      if (opts.excludePrologue && t.prologue) continue;
+      const messages = [];
+      const add = (m,role) => messages.push({role,parts:archiveMessage(m,opts,assets,t.no)});
+      if (t.user) add(t.user,'유저');
+      for (const m of t.replies) add(m,'AI');
+      if (opts.alts) t.alts.forEach((m,i)=>add(m,'다른 버전 '+(i+1)));
+      turns.push({no:t.no,messages});
+    }
+    const queue = assets.entries(), files = [], control = new AbortController();
+    const stop = () => control.abort(signal.reason);
+    signal?.addEventListener('abort',stop,{once:true});
+    let used = 0;
+    async function worker() {
+      for (const [url, asset] of queue) {
+        guard(control.signal);
+        const result = await fetchImage(url,control.signal);
+        guard(control.signal);
+        if (result.error) { asset.error = result.error; continue; }
+        const {data,extension} = result;
+        const prefix = 'data:'+data.type+';base64,';
+        // A mobile preview may only have permission to read the HTML. Prefer the
+        // inline source there and keep the original relative path as a fallback.
+        used += data.size + asset.uses * (prefix.length + 4 * Math.ceil(data.size / 3));
+        if (used > budget) {
+          const error = new Error(ARCHIVE_LIMIT_MESSAGE);
+          control.abort(error);
+          throw error;
+        }
+        asset.dataUrl = await archiveImageDataUrl(data,prefix,control.signal);
+        asset.path = 'images/'+String(asset.index).padStart(4,'0')+'.'+extension;
+        files.push({name:base+'/'+asset.path,data,store:true});
+      }
+    }
+    try {
+      guard(signal);
+      const results = await Promise.allSettled([worker(),worker()]);
+      guard(signal);
+      const rejected = results.find(r=>r.status==='rejected');
+      if (rejected) throw rejected.reason;
+    } finally { signal?.removeEventListener('abort',stop); }
+    const failures = [...assets.values()].filter(a=>a.error);
+    files.sort((a,b)=>a.name.localeCompare(b.name));
+    if (failures.length) {
+      const report = failures.map(a=>'이미지 '+a.index+' · '+[...a.turns].map(n=>n===0?'프롤로그':n+'턴').join(', ')+' · '+a.error);
+      files.push({name:base+'/이미지-저장-실패.txt',data:new Blob(['\uFEFF',report.join('\n'),'\n'],{type:'text/plain;charset=utf-8'})});
+    }
+    files.unshift({name:base+'/소장본.html',data:renderArchive(meta,turns)});
+    if (files.reduce((n,f)=>n+f.data.size,0)>budget) throw new Error(ARCHIVE_LIMIT_MESSAGE);
+    return {files,count:meta.turnCount,imageFailures:failures.length};
+  }
+  async function buildFiles(room,detail,raw,opts,number,now,profile,memories,signal,incremental=null,archiveContext={}){
+    if (opts.archive) {
+      const meta = metadata(room,detail,opts,raw,now,profile,memories);
+      const base = safeName(meta.title)+'_'+String(number).padStart(3,'0')+'_'+meta.turnCount+'턴';
+      let folder = base;
+      for (let i=2; archiveContext.folders?.has(folder.toLocaleLowerCase('ko-KR')); i++) folder = base+'_'+i;
+      const result = await buildArchive(meta,raw,opts,folder,signal,archiveContext.budget,archiveContext.fetchImage);
+      archiveContext.folders?.add(folder.toLocaleLowerCase('ko-KR'));
+      return result;
+    }
+    const selection=incremental?raw.filter(t=>t.no>=incremental.from&&t.no<=incremental.to):raw;
     if(incremental&&(!selection.length||selection.length!==incremental.to-incremental.from+1))throw new Error('증분 저장 범위가 올바르지 않습니다.');
     const turns=cleanThread(selection,opts),meta=metadata(room,detail,opts,raw,now,profile,memories);
     if(incremental)meta.scope='incremental';
@@ -514,17 +743,19 @@
     const ready=rows.filter(r=>r.status==='ready').length;
     const failed=rows.filter(r=>['failed','cancelled'].includes(r.status)).length;
     const skipped=rows.filter(r=>r.status==='unchanged').length;
-    const pending=rows.length-handed-ready-failed-skipped;
-    const retryable=rows.filter(r=>['failed','cancelled','waiting'].includes(r.status)).length;
+    const partial=rows.filter(r=>r.status==='partial').length;
+    const pending=rows.length-handed-ready-failed-skipped-partial;
+    const retryable=rows.filter(r=>['failed','cancelled','waiting','partial'].includes(r.status)).length;
     const complete=rows.length>0&&handed===rows.length;
     const notices=extraNoticeSummary(rows).replace(/(\d+)방/g,'$1개');
     const parts=[];
     if(handed)parts.push(handed+'개 방 '+(complete?'파일 전달 완료':'전달'));
+    if(partial)parts.push('본문 전달 · 이미지 누락 '+partial+'개 방');
     if(ready)parts.push('생성 완료 '+ready+'개(미전달)');
     if(failed)parts.push('실패/중지 '+failed+'개');
     if(pending)parts.push('미처리 '+pending+'개');
     if(skipped)parts.push('추가 대화 없음');
-    return {handed,ready,failed,pending,retryable,complete,processed:handed+ready+failed+skipped,summary:(parts.join(' · ')||'준비')+notices,notice:!!notices};
+    return {handed,ready,failed,pending,retryable,complete,processed:handed+ready+failed+skipped+partial,summary:(parts.join(' · ')||'준비')+notices,notice:!!notices||partial>0};
   }
 
   function backupState(room,history){
@@ -560,7 +791,7 @@
   }
   function historyView(events,latest,rooms){
     const names=new Map(rooms.map(r=>[r.id,r.title]));
-    const rows=(Array.isArray(events)?events:[]).filter(e=>e&&validId(e.id)&&['handed','failed','cancelled'].includes(e.status)&&Number.isFinite(Date.parse(e.at)));
+    const rows=(Array.isArray(events)?events:[]).filter(e=>e&&validId(e.id)&&['handed','failed','cancelled','partial'].includes(e.status)&&Number.isFinite(Date.parse(e.at)));
     const handed=new Set(rows.filter(e=>e.status==='handed').map(e=>e.id+'|'+e.at));
     for(const [id,h] of Object.entries(latest||{})){
       if(validId(id)&&h&&Number.isFinite(Date.parse(h.at))&&!handed.has(id+'|'+h.at))
@@ -569,7 +800,7 @@
     return rows.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).slice(0,HISTORY_LIMIT);
   }
   // Node tests use a deliberately separate entry point; no browser globals are exposed.
-  if(typeof module==='object'&&module.exports){module.exports={DEFAULT,safeName,allocateNumbers,pages,listRooms,toThread,cleanText,cleanThread,stripOoc,normalizeOptions,backupState,filterRooms,routeInfo,readRoomCache,appendHistory,historyView,jobOverview,checkpointValid,makeCheckpoint,incrementalRange,CACHE_TTL,HISTORY_LIMIT,profileFor,getMemories,loadProfileCatalog,optionalExtras,extraNotice,extraNoticeSummary,metadata,renderFile,buildFiles,zip,selectionState,applyVisibleSelection};return;}
+  if(typeof module==='object'&&module.exports){module.exports={DEFAULT,safeName,allocateNumbers,pages,listRooms,toThread,cleanText,cleanThread,stripOoc,normalizeOptions,backupState,filterRooms,routeInfo,readRoomCache,appendHistory,historyView,jobOverview,checkpointValid,makeCheckpoint,incrementalRange,CACHE_TTL,HISTORY_LIMIT,profileFor,getMemories,loadProfileCatalog,optionalExtras,extraNotice,extraNoticeSummary,metadata,renderFile,buildFiles,archiveJobOptions,archiveImageUrl,fetchArchiveImage,zip,selectionState,applyVisibleSelection};return;}
   const root=document.createElement('div');root.id='crack-log-backup-root';
   if(document.getElementById(root.id))return;
   document.documentElement.appendChild(root);
@@ -632,6 +863,7 @@
     fieldset{padding:var(--space-1) 0 var(--space-2);border:0;border-bottom:1px solid var(--line);margin:0 0 var(--space-2);min-width:0}legend{padding:0;color:var(--ink);font-weight:500;font-size:12px}
     .options-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 var(--space-2)}label.opt{display:flex;gap:6px;align-items:center;min-height:30px;cursor:pointer;overflow-wrap:anywhere;font-size:12px}.ext-settings{margin-top:var(--space-1);padding-top:var(--space-1);border-top:1px solid var(--line)}.settings-bottom{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2)}.settings-bottom fieldset{border:0;margin-bottom:0}.settings-bottom select{max-width:100%;width:100%;font-size:12px}.settings-bottom input[type=number]{width:65px;max-width:60%}.settings-bottom .opt{min-height:30px}
     footer{flex-shrink:0;border-top:1px solid var(--line);padding:var(--space-2) var(--space-3) var(--space-3);background:var(--paper);container-type:inline-size;container-name:save-footer}.save-controls{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap}.save-controls .primary{width:100%;display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px}.save-controls .primary svg{width:15px;height:15px}
+    .archive-mode{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;margin-bottom:4px}.archive-mode[hidden],.archive-mode [hidden]{display:none}.archive-mode .muted{font-size:11px}
     .formats{display:flex;align-items:center;justify-content:space-between;flex:1 0 auto;min-width:0;gap:5px}.formats label{display:flex;gap:3px;align-items:center;justify-content:center;min-height:30px;cursor:pointer;font-size:11px;white-space:nowrap}.formats label:has(input:checked){color:var(--accent-dark);font-weight:500}
     #saveOptionsBar{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-bottom:var(--space-2)}#zipHint{text-align:right;flex:1 0 100%;font-size:11px;line-height:1.3;color:var(--accent-dark)}#deliveryRow{flex:0 0 auto;min-width:0}#deliveryRow:not([hidden])+.formats{border-left:1px solid var(--line-strong);padding-left:8px}
     @container save-footer (max-width:340px){#deliveryRow:not([hidden])+.formats{flex-basis:100%;border-left:0;padding-left:0}}
@@ -677,6 +909,7 @@
       </main>
     </div>
     <footer>
+      <div class="archive-mode" id="archiveModeRow"><label class="opt"><input type="checkbox" id="archiveMode"> HTML 소장본</label><label class="opt" id="archiveImagesLabel" hidden><input type="checkbox" id="archiveImages"> 이미지 함께 저장</label><span class="muted" id="archiveHint" hidden>ZIP · 전체 저장만 지원 · 분할 및 증분 사용 불가</span></div>
       <div id="saveOptionsBar"><div id="deliveryRow"><div class="delivery-choices" role="radiogroup" aria-label="저장 방식"><label title="ZIP 압축"><input type="radio" name="delivery" value="zip" aria-label="ZIP 압축" checked> ZIP</label><label><input type="radio" name="delivery" value="individual"> 개별 파일</label></div></div><div class="formats" id="formats" role="group" aria-label="저장 형식"></div><span id="zipHint" hidden>대량 저장은 ZIP 권장</span></div>
       <div id="currentActions" class="save-controls" hidden><button class="primary" id="currentSave"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span>현재 방 저장</span></button></div>
       <div id="bulkActions" class="save-controls"><button id="bulkSave" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span id="bulkSaveLabel">선택 방 저장</span></button></div>
@@ -685,7 +918,7 @@
   </div></div>`;
   const $=id=>shadow.getElementById(id);
   const setStatus=(t,summary=false)=>{state.rawStatus=t;state.statusIsSummary=summary;state.noticeDismissed=false;refreshJobPanel();};
-  const state={rooms:[],chosen:new Set(),account:null,numbers:new Map(),history:{},busy:false,loadingRooms:false,rawStatus:"준비",statusIsSummary:false,noticeDismissed:false,jobDismissed:false,detailsOpen:false,abort:null,warnings:[],job:null,opts:options(),currentOpts:null,currentDraftId:null,tab:'all',loaded:false,cacheAt:0,cacheMode:false,events:[],verified:false};
+  const state={rooms:[],chosen:new Set(),account:null,numbers:new Map(),history:{},busy:false,loadingRooms:false,rawStatus:"준비",statusIsSummary:false,noticeDismissed:false,jobDismissed:false,detailsOpen:false,abort:null,warnings:[],job:null,opts:options(),currentOpts:null,currentDraftId:null,currentDraftScope:'full',tab:'all',loaded:false,cacheAt:0,cacheMode:false,events:[],verified:false};
   const cleanOpts=[['excludePrologue','프롤로그 제외'],['imageMarkdown','이미지 마크다운 제거'],['imageUrls','이미지 URL 제거'],['comments','주석 제거'],['ooc','OOC 태그 / 블록 제거'],['blankLines','연속 빈 줄 정리'],['markdown','마크다운 장식 제거']];
   const extensionOpts=[['wish','Wish Core 주입 블록 제거'],['lore','Lore OOC 제거']];
   const extraOpts=[['profile','대화 프로필 (각 채팅방 기준)'],['userNote','유저노트'],['memories','장기기억'],['alts','선택되지 않은 리롤 답변']];
@@ -742,11 +975,29 @@
       el.onchange=()=>{const target=temporary?state.currentOpts:state.opts;target[k]=k==='split'?el.checked:k==='splitSize'?Math.max(10,Math.min(100000,Math.trunc(Number(el.value)||1000))):el.value;if(k==='splitSize')el.value=target[k];if(!temporary)saveOptions();refreshControls();};
     }
   }
+  $('archiveMode').onchange=()=>{
+    activeOpts().archive=$('archiveMode').checked;
+    if(state.tab!=='current')saveOptions();
+    syncFooterOptions();refreshControls();
+  };
+  $('archiveImages').onchange=()=>{
+    activeOpts().archiveImages=$('archiveImages').checked;
+    if(state.tab!=='current')saveOptions();
+  };
+  shadow.querySelectorAll('input[name=currentScope]').forEach(el=>el.onchange=()=>{
+    state.currentDraftScope=el.value;
+  });
   const delivery=()=>shadow.querySelector('input[name=delivery]:checked').value;
   const currentScope=()=>shadow.querySelector('input[name=currentScope]:checked').value;
-  function syncFooterOptions(){const o=activeOpts();for(const f of FORMAT)$('fmt-'+f).checked=o.formats.includes(f);shadow.querySelector('input[name=delivery][value='+(o.zip?'zip':'individual')+']').checked=true;}
+  function syncFooterOptions(){
+    const o=activeOpts();
+    $('archiveMode').checked=o.archive;
+    $('archiveImages').checked=o.archiveImages;
+    for(const f of FORMAT)$('fmt-'+f).checked=!o.archive&&o.formats.includes(f);
+    shadow.querySelector('input[name=delivery][value='+(o.archive||o.zip?'zip':'individual')+']').checked=true;
+  }
   function resetCurrentDraft(id){
-    state.currentDraftId=id||null;state.currentOpts=normalizeOptions(state.opts);
+    state.currentDraftId=id||null;state.currentDraftScope='full';state.currentOpts=normalizeOptions(state.opts);
     for(const [,,rows] of optionGroups)for(const [k] of rows)$('opt-current-'+k).checked=state.currentOpts[k];
     $('currentCode').value=state.currentOpts.code;$('currentSplit').checked=state.currentOpts.split;$('currentSplitSize').value=state.currentOpts.splitSize;
     shadow.querySelector('input[name=currentScope][value=full]').checked=true;
@@ -778,7 +1029,7 @@
     state.tab=name;main.dataset.activeTab=name;$('panel').dataset.tab=name;syncFooterOptions();if(name!=='all')hideRoomInfo();
     for(const n of ['current','all','options'])$(n).hidden=n!==name;
     $('currentActions').hidden=name!=='current';$('bulkActions').hidden=name!=='all';
-    $('saveOptionsBar').hidden=name==='options';syncTabs();
+    $('saveOptionsBar').hidden=name==='options';$('archiveModeRow').hidden=name==='options';syncTabs();
     main.scrollTop=0;refreshControls();
   }
   function syncViewport(){
@@ -825,7 +1076,7 @@
     const raw=state.rawStatus;
     const idle=/^(?:준비|계정 확인 완료|저장된 목록에서 불러왔습니다\.|목록 확인 완료|\d+개 방 확인 · 목록 저장 완료)$/.test(raw);
     const job=state.job;
-    const pendingJob=Boolean(job?.rows.some(r=>['failed','cancelled','waiting','fetching'].includes(r.status)||(job.delivery==='zip'&&r.status==='ready'&&r.files?.length)));
+    const pendingJob=Boolean(job?.rows.some(r=>['failed','cancelled','waiting','fetching','partial'].includes(r.status)||(job.delivery==='zip'&&r.status==='ready'&&r.files?.length)));
     const contextMatches=state.tab!=='current'||(job?.origin==='current'&&job.rows[0]?.room.id===state.currentDraftId);
     const rows=job&&!state.jobDismissed&&(state.verified||!job.account)&&(contextMatches||state.busy||pendingJob)?job.rows:[];
     const overview=jobOverview(rows),hasRows=rows.length>0,active=state.busy&&!state.loadingRooms&&hasRows;
@@ -853,12 +1104,12 @@
   function refreshControls(rows=visible()){
     $('load').disabled=state.busy;$('load').dataset.loading=String(state.loadingRooms);$('load').setAttribute('aria-busy',String(state.loadingRooms));$('loadLabel').textContent=state.loadingRooms?'갱신 중…':'리스트 갱신';$('rooms').setAttribute('aria-busy',String(state.loadingRooms));$('currentSave').disabled=state.busy||!route();$('bulkSave').disabled=state.busy||!state.verified||!state.chosen.size;
     $('cancel').hidden=!state.busy;
-    const overview=jobOverview(state.job?.rows||[]);$('retry').hidden=!overview.retryable||state.busy;$('retry').disabled=state.busy;$('retry').textContent='미완료 '+overview.retryable+'개 방 재시도';
+    const overview=jobOverview(state.job?.rows||[]);$('retry').hidden=!overview.retryable||state.busy;$('retry').disabled=state.busy;$('retry').textContent=state.job?.rows.some(r=>r.needsFull)?'전체 저장으로 다시 시도':'미완료 '+overview.retryable+'개 방 재시도';
     $('saveReady').hidden=state.busy||state.job?.delivery!=='zip'||!state.job?.rows.some(r=>r.status==='ready'&&r.files?.length);$('saveReady').disabled=state.busy;
     if(!state.verified&&state.job?.account){$('retry').hidden=true;$('saveReady').hidden=true;}
     $('jobActions').hidden=['cancel','retry','saveReady'].every(id=>$(id).hidden);
-    for(const id of ['code','split','splitSize'])$(id).disabled=state.busy||(id==='splitSize'&&!state.opts.split);
-    for(const id of ['currentCode','currentSplit','currentSplitSize'])$(id).disabled=state.busy||(id==='currentSplitSize'&&!state.currentOpts.split);
+    for(const id of ['code','split','splitSize'])$(id).disabled=state.busy||(id!=='code'&&state.opts.archive)||(id==='splitSize'&&!state.opts.split);
+    for(const id of ['currentCode','currentSplit','currentSplitSize'])$(id).disabled=state.busy||(id!=='currentCode'&&state.currentOpts.archive)||(id==='currentSplitSize'&&!state.currentOpts.split);
     const selection=selectionState(rows,state.chosen,filterActive());
     $('selectAll').textContent=selection.label;
     $('selectAll').hidden=!selection.showSelect;$('selectAll').disabled=state.busy||selection.disabled;
@@ -867,19 +1118,25 @@
     $('clearSearch').hidden=!$('search').value;
     $('bulkSaveLabel').textContent=state.chosen.size?'선택 '+state.chosen.size+'개 방 저장':'선택 방 저장';
     const current=state.tab==='current',count=current?1:state.chosen.size,o=activeOpts();
-    const h=state.verified?state.history[state.currentDraftId]:null,canDelta=checkpointValid(h)&&!!globalThis.crypto?.subtle;
+    const h=state.verified?state.history[state.currentDraftId]:null,canDelta=!state.currentOpts.archive&&checkpointValid(h);
     $('currentHistory').textContent=!state.verified?'백업 이력 확인 중':h?'최근 백업 · '+backupDate(h.at)+' · '+h.count+'턴':'미백업';
-    $('scopeHint').hidden=!state.verified||canDelta;$('scopeHint').textContent=!globalThis.crypto?.subtle?'이 브라우저는 증분 검증 미지원':'최초 전체 저장 후 증분 저장 가능';
+    $('scopeHint').hidden=state.currentOpts.archive||!state.verified||canDelta;$('scopeHint').textContent='최초 전체 저장 후 증분 저장 가능';
     $('currentDelta').disabled=state.busy||!canDelta;
-    shadow.querySelector('input[name=currentScope][value=full]').disabled=state.busy;
-    if(!canDelta&&currentScope()==='delta'&&!state.busy)shadow.querySelector('input[name=currentScope][value=full]').checked=true;
-    const singleCurrent=current&&!o.split&&o.formats.length===1;
+    shadow.querySelector('input[name=currentScope][value=full]').disabled=state.busy||state.currentOpts.archive;
+    const scope=canDelta&&state.currentDraftScope==='delta'?'delta':'full';
+    shadow.querySelector('input[name=currentScope][value='+scope+']').checked=true;
+    $('archiveMode').disabled=state.busy;
+    $('archiveImages').disabled=state.busy||!o.archive;
+    $('archiveImagesLabel').hidden=!o.archive;
+    $('archiveHint').hidden=!o.archive;
+    const singleCurrent=current&&!o.archive&&!o.split&&o.formats.length===1;
     $('deliveryRow').hidden=singleCurrent;
     const estimated=count*o.formats.length,zipHint=delivery()==='individual'&&estimated>=20;
     $('zipHint').hidden=!zipHint;
     $('zipHint').title=zipHint?'개별 파일을 20개 이상 저장할 때는 브라우저의 다운로드 제한에 걸릴 수 있습니다. ZIP 압축을 권장합니다.':'';
     shadow.querySelectorAll('input[name=delivery],input[id^=opt-]').forEach(e=>e.disabled=state.busy);
-    for(const f of FORMAT){const el=$('fmt-'+f);el.disabled=state.busy||(el.checked&&o.formats.length===1);el.title=el.checked&&o.formats.length===1?'최소 한 가지 저장 형식이 필요합니다.':'';}
+    if(o.archive)shadow.querySelectorAll('input[name=delivery]').forEach(e=>e.disabled=true);
+    for(const f of FORMAT){const el=$('fmt-'+f);el.disabled=state.busy||o.archive||(el.checked&&o.formats.length===1);el.title=el.checked&&o.formats.length===1?'최소 한 가지 저장 형식이 필요합니다.':'';}
     $('load').title='서버에서 전체 채팅방 목록 갱신';
     $('cacheInfo').textContent=state.cacheAt?(state.cacheMode?'캐시 ':'갱신 ')+backupDateTime(state.cacheAt):'';
     $('summary').textContent=state.loaded?(state.warnings.length?(state.cacheMode?'이전 목록 · ':'부분 목록 · '):'')+'전체 '+state.rooms.length+'개'+(filterActive()?' · 결과 '+rows.length+'개':'')+' · 선택 '+state.chosen.size+'개':'목록을 불러와 주세요.';
@@ -1022,6 +1279,7 @@
       if(r.memoryWarning)chip('장기기억 조회 오류','warning','장기기억 조회 오류로 해당 항목을 제외했습니다.');
       if(r.status==='waiting'||r.status==='fetching')chip(r.status==='waiting'?'대기':'조회 중');
       if(r.status==='unchanged')chip('추가 없음');
+      else if(r.status==='partial')chip('본문 저장 · 이미지 누락','warning');
       else if(r.status==='handed')chip('저장','ok','브라우저에 파일 다운로드를 요청했습니다. 실제 디스크 저장 여부는 확인할 수 없습니다.');
       else chip('미저장',['failed','cancelled'].includes(r.status)?'error':'',r.status==='ready'?'파일 생성 완료, 아직 브라우저에 전달하지 않았습니다.':'아직 브라우저에 파일을 전달하지 않았습니다.');
       head.append(name,chips);line.append(head);
@@ -1031,7 +1289,7 @@
   }
   const jobRows=rooms=>rooms.map(room=>({room,status:'waiting',error:'',files:null}));
   function recordAttempt(job,row,status){
-    const at=new Date().toISOString(),event={id:row.room.id,title:row.title||row.room.title,status,at,formats:[...job.opts.formats],mode:job.delivery};
+    const at=new Date().toISOString(),event={id:row.room.id,title:row.title||row.room.title,status,at,formats:job.opts.archive?['HTML 소장본']:[...job.opts.formats],mode:job.delivery};
     if(status==='handed'&&row.backup){
       state.history[row.room.id]={...row.backup,at,lastFullAt:job.scope==='delta'?state.history[row.room.id]?.lastFullAt||null:at};
       event.count=row.backup.count;event.fileCount=row.fileCount;event.scope=job.scope||'full';
@@ -1047,28 +1305,44 @@
   async function packageReady(job,signal){
     const ready=job.rows.filter(r=>r.status==='ready'&&r.files?.length);
     if(!ready.length)return false;
-    const incomplete=job.rows.some(r=>r.status!=='ready'&&r.status!=='handed');
+    const incomplete=job.rows.some(r=>r.status!=='ready'&&r.status!=='handed'&&r.status!=='partial');
     if(incomplete&&!confirm('완료된 채팅방만 ZIP으로 저장할까요? 실패 항목은 별도 재시도할 수 있습니다.'))return false;
+    const partial = incomplete||ready.some(r=>r.imageFailures);
     setStatus('ZIP DEFLATE 압축 중…');
     const entries=ready.flatMap(r=>r.files);
-    if(entries.reduce((n,f)=>n+f.data.size,0)>512*1024*1024)throw new Error('ZIP 메모리 안전 한도 512MB 초과. 개별 파일 또는 작은 묶음으로 다시 저장해 주세요.');
+    if(entries.reduce((n,f)=>n+f.data.size,0)>ZIP_LIMIT)throw new Error(job.opts.archive?ARCHIVE_LIMIT_MESSAGE:'ZIP 메모리 안전 한도 512MB 초과. 개별 파일 또는 작은 묶음으로 다시 저장해 주세요.');
     const blob=await zip(entries,signal);guard(signal);
-    download({name:'Crack_Backup_'+stamp(new Date())+(incomplete?'_partial':'')+'.zip',data:blob});
-    for(const r of ready){r.status='handed';r.files=null;recordHandoff(job,r);}
+    download({name:'Crack_Backup_'+stamp(new Date())+(partial?'_partial':'')+'.zip',data:blob});
+    for(const r of ready){
+      r.files=null;
+      if(r.imageFailures){
+        r.status='partial';r.error='이미지 '+r.imageFailures+'개 누락 · ZIP의 이미지-저장-실패.txt 참조';
+        recordAttempt(job,r,'partial');
+      }else{
+        r.status='handed';recordHandoff(job,r);
+      }
+    }
     renderJob();return true;
   }
   async function runJob(job,signal){
     let get,acct;try{get=makeClient(signal);acct=await account(get);guard(signal);}catch(e){clearAccountView();throw e;}
     if(job.account&&job.account!==acct){state.job=null;clearAccountView();throw new Error('계정이 변경되었습니다. 전체 목록을 다시 불러와 주세요.');}
     job.account=acct;useAccount(acct);state.job=job;renderJob();
+    const archiveContext={folders:new Set(),budget:ZIP_LIMIT};
+    if(job.opts.archive)for(const row of job.rows)if(row.status==='ready'&&row.files?.length){
+      archiveContext.folders.add(row.files[0].name.split('/')[0].toLocaleLowerCase('ko-KR'));
+      archiveContext.budget-=row.files.reduce((n,f)=>n+f.data.size,0);
+    }
+    let archiveLimit=false;
     let catalog=null;
     try{if(job.opts.profile&&job.scope!=='delta')catalog=await loadProfileCatalog(get,acct,signal);}
-    catch(e){for(const row of job.rows)if(['waiting','failed','cancelled'].includes(row.status)){row.status=signal.aborted?'cancelled':'failed';row.error=e.message||'프로필 조회 실패';recordAttempt(job,row,row.status);}renderJob();throw e;}
+    catch(e){for(const row of job.rows)if(['waiting','failed','cancelled','partial'].includes(row.status)){row.status=signal.aborted?'cancelled':'failed';row.error=e.message||'프로필 조회 실패';recordAttempt(job,row,row.status);}renderJob();throw e;}
     let stopped=false;
     for(const row of job.rows){
-      if(!['waiting','failed','cancelled'].includes(row.status))continue;
+      if(!['waiting','failed','cancelled','partial'].includes(row.status))continue;
+      if(archiveLimit){row.status='waiting';continue;}
       if(signal.aborted||stopped){row.status='cancelled';row.error='요청 중지';recordAttempt(job,row,row.status);continue;}
-      row.status='fetching';row.error='';row.profileMissing=false;row.memoryWarning=false;renderJob();
+      row.status='fetching';row.error='';row.needsFull=false;row.profileMissing=false;row.memoryWarning=false;renderJob();
       try{
         const detail=await get('/crack-gen/v3/chats/'+row.room.id);
         if(idOf(detail)!==row.room.id)throw new Error('채팅방 응답 ID 불일치');
@@ -1080,21 +1354,21 @@
         if(existing&&actual.sourceTime&&actual.sourceTime>=existing.sourceTime){existing.sourceTime=actual.sourceTime;existing.time=actual.time;}
         const raw=await messages(get,actual,signal,msg=>setStatus(actual.title+' · '+msg));
         const thread=toThread(raw);
-        let range=null,checkpoint=null;
+        let range=null;
         if(job.scope==='delta'){
-          const latest=state.history[actual.id];
-          if(!checkpointValid(latest)||!checkpointValid(job.baseline)||latest.checkpoint.digest!==job.baseline.checkpoint.digest||latest.checkpoint.lastTurnId!==job.baseline.checkpoint.lastTurnId||latest.checkpoint.count!==job.baseline.checkpoint.count)throw new Error('마지막 백업 기준점이 변경되었습니다. 현재 방에서 새로 저장을 시작해 주세요.');
-          range=await incrementalRange(thread,job.baseline,signal);
+          if(!sameCheckpoint(state.history[actual.id],job.baseline))throw new Error('마지막 백업 기준점이 변경되었습니다. 현재 방에서 새로 저장을 시작해 주세요.');
+          range=incrementalRange(thread,job.baseline,signal);
+          if(range?.from===0&&job.opts.excludePrologue)range=range.to>0?{from:1,to:range.to}:null;
           if(!range){row.status='unchanged';row.files=null;if(job.origin==='current'&&state.currentDraftId===row.room.id)resetCurrentDraft(row.room.id);renderJob();continue;}
         }
-        try{checkpoint=await makeCheckpoint(thread,signal);}catch(e){guard(signal);if(job.scope==='delta')throw e;console.warn('Crack Log Backup: 증분 기준 생성 실패',e);}
-        if(job.scope==='delta'&&!checkpoint)throw new Error('증분 검증 기준을 생성하지 못했습니다. 전체 저장을 이용해 주세요.');
+        const checkpoint=makeCheckpoint(thread,signal);
         if(job.scope==='delta'&&job.opts.profile)catalog=await loadProfileCatalog(get,acct,signal);
         const extras=await optionalExtras(get,detail,actual.id,job.opts,catalog,signal);
         row.profileMissing=extras.profileMissing;row.memoryWarning=extras.memoryWarning;
-        setStatus(actual.title+' · '+job.opts.formats.map(f=>f.toUpperCase()).join(' / ')+' 생성 중');
-        const result=await buildFiles(actual,detail,thread,job.opts,number,job.now,extras.profile,extras.memories,signal,range);
-        guard(signal);row.files=result.files;row.status='ready';
+        setStatus(actual.title+' · '+(job.opts.archive?'HTML 소장본':job.opts.formats.map(f=>f.toUpperCase()).join(' / '))+' 생성 중');
+        const result=await buildFiles(actual,detail,thread,job.opts,number,job.now,extras.profile,extras.memories,signal,range,archiveContext);
+        guard(signal);row.files=result.files;row.status='ready';row.imageFailures=result.imageFailures||0;
+        if(job.opts.archive)archiveContext.budget-=result.files.reduce((n,f)=>n+f.data.size,0);
         row.backup={count:result.count,sourceTime:actual.sourceTime||row.room.sourceTime||0,checkpoint};row.fileCount=result.files.length;
         if(job.delivery==='individual'){
           for(const [i,f] of row.files.entries()){if(i)await sleep(420,signal);guard(signal);download(f);}
@@ -1104,19 +1378,24 @@
       }catch(e){
         if(row.status==='handed')continue;
         row.status=signal.aborted?'cancelled':'failed';row.error=signal.aborted?'작업 중지':e.message||'조회 실패';row.files=null;
+        row.needsFull=!signal.aborted&&e instanceof FullBackupRequired;
         recordAttempt(job,row,row.status);
         if([401,403,429].includes(e.status))stopped=true;
+        if(e.message===ARCHIVE_LIMIT_MESSAGE)archiveLimit=true;
       }
       renderJob();
     }
     renderJob();
+    if(archiveLimit){setStatus(ARCHIVE_LIMIT_MESSAGE);return;}
     if(job.delivery==='zip'&&!signal.aborted)await packageReady(job,signal);
     setStatus(jobOverview(job.rows).summary+(signal.aborted?' · 중지됨':''),true);
   }
   function startJob(rooms,mode,acct,jobOpts=state.opts,scope='full',origin='bulk'){
     if(state.busy)return;
     if(state.job?.rows.some(r=>r.status==='ready')&&!confirm('이전 작업에 아직 저장하지 않은 파일이 있습니다. 새 작업으로 바꿀까요?'))return;
-    const job={rows:jobRows(rooms),opts:normalizeOptions(jobOpts),delivery:mode,account:acct,scope,origin,baseline:scope==='delta'?{count:state.history[rooms[0].id].count,checkpoint:{...state.history[rooms[0].id].checkpoint}}:null,now:new Date()};state.job=job;state.detailsOpen=false;state.noticeDismissed=false;state.jobDismissed=false;state.rawStatus='백업 준비 중';state.statusIsSummary=false;renderJob();
+    const opts=normalizeOptions(jobOpts);
+    ({delivery:mode,scope}=archiveJobOptions(opts,mode,scope));
+    const job={rows:jobRows(rooms),opts,delivery:mode,account:acct,scope,origin,baseline:scope==='delta'?{count:state.history[rooms[0].id].count,checkpoint:{...state.history[rooms[0].id].checkpoint}}:null,now:new Date()};state.job=job;state.detailsOpen=false;state.noticeDismissed=false;state.jobDismissed=false;state.rawStatus='백업 준비 중';state.statusIsSummary=false;renderJob();
     return exclusive(signal=>runJob(job,signal));
   }
   $('currentSave').onclick=()=>{const r=route();if(!r)return setStatus('스토리 채팅방에서 실행해 주세요.');if(state.currentDraftId!==r.id){resetCurrentDraft(r.id);refreshControls();return setStatus('현재 방이 변경되었습니다. 저장 옵션을 확인해 주세요.');}const o=state.currentOpts,scope=currentScope();if(scope==='delta'&&(!state.verified||!checkpointValid(state.history[r.id])))return setStatus('검증된 기준이 없습니다. 전체 저장을 해 주세요.');startJob([r],(o.split||o.formats.length>1)&&o.zip?'zip':'individual',state.verified?state.account:null,o,scope,'current');};
@@ -1124,7 +1403,17 @@
     if(state.warnings.length&&!confirm('전체 방 목록이 일부만 확인됐습니다. 선택한 방만 저장할까요?'))return;
     const rooms=state.rooms.filter(r=>state.chosen.has(r.id));if(rooms.length)startJob(rooms,delivery(),state.account);
   };
-  $('retry').onclick=()=>{if(state.job&&!state.busy){state.rawStatus='미완료 방 재시도 준비 중';exclusive(signal=>runJob(state.job,signal));}};
+  $('retry').onclick=()=>{
+    const job=state.job;
+    if(!job||state.busy)return;
+    const row=job.rows.find(r=>r.needsFull);
+    if(row){
+      if(route()?.id!==row.room.id)return setStatus('이전에 저장하던 채팅방에서 전체 저장을 실행해 주세요.');
+      return startJob([row.room],job.delivery,job.account,job.opts,'full','current');
+    }
+    state.rawStatus='미완료 방 재시도 준비 중';
+    return exclusive(signal=>runJob(job,signal));
+  };
   $('saveReady').onclick=()=>{if(state.job)exclusive(async signal=>{const get=makeClient(signal);const acct=await account(get);if(acct!==state.job.account){state.job=null;clearAccountView();throw new Error('계정 변경: 보류 파일 저장 중지');}useAccount(acct);if(await packageReady(state.job,signal))setStatus('ZIP 파일을 브라우저로 전달했습니다.'+extraNoticeSummary(state.job.rows),true);});};
   showTab('all');renderRooms();
 })();
