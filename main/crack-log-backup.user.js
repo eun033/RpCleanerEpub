@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crack Log Backup
 // @namespace    local.crack.log-backup
-// @version      0.7.3
+// @version      0.8.0
 // @description  현재 채팅방과 선택한 전체 채팅방의 대화록을 로컬에 백업합니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
@@ -10,7 +10,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '0.7.3';
+  const VERSION = '0.8.0';
   const BASE = 'https://crack-api.wrtn.ai';
   const PREFIX = 'crack-log-backup:v1:';
   const FORMAT = ['txt', 'html', 'md', 'json', 'epub'];
@@ -18,7 +18,7 @@
     excludePrologue: true, wish: true, lore: true, imageMarkdown: true, imageUrls: true,
     comments: true, blankLines: true, markdown: false, profile: false, userNote: false,
     memories: false, alts: false, ooc: true, formats: Object.freeze(['txt']), code: 'keep', split: false,
-    splitSize: 1000, zip: true, archive: false, archiveImages: false
+    splitSize: 1000, zip: true, archive: false, archiveImages: true
   });
   const TEXT = new TextEncoder();
   const idOf = v => String(typeof v === 'string' ? v : v?._id ?? v?.id ?? '');
@@ -427,32 +427,89 @@
     return '<section class="turn"><h2>TURN '+t.no+'</h2>'+[...(t.user?[{m:t.user,label:'USER'}]:[]),...t.replies.map(m=>({m,label:'CHARACTER'})),...t.alts.map((m,i)=>({m,label:'다른 버전 '+(i+1)}))].map(({m,label})=>'<article><h3>'+escape(label)+'</h3><p class="body">'+escape(m.content).replace(/\n/g,'<br/>')+'</p>'+m.images.map(url=>'<p><a href="'+escape(url)+'">이미지 링크</a></p>').join('')+'</article>').join('')+'</section>';
   }
   const CRC_TABLE=Uint32Array.from({length:256},(_,n)=>{for(let i=0;i<8;i++)n=n&1?0xedb88320^(n>>>1):n>>>1;return n>>>0;});
-  function crc32(bytes){let c=0xffffffff;for(const b of bytes)c=CRC_TABLE[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;}
-  async function toBytes(data){return typeof data==='string'?TEXT.encode(data):data instanceof Uint8Array?data:new Uint8Array(await data.arrayBuffer());}
-  async function zip(entries,signal){
+  async function zip(entries,signal,sink=null){
     if(entries.length>=65535)throw new Error('ZIP32 파일 수 한도 초과');
     const dataParts=[],centralParts=[];let offset=0,centralSize=0;const seen=new Set();
     for(const entry of entries){
       guard(signal);
       if(seen.has(entry.name)||entry.name.includes('../')||entry.name.startsWith('/'))throw new Error('ZIP 파일명 충돌 또는 잘못된 경로');
       seen.add(entry.name);
-      const name=TEXT.encode(entry.name),raw=await toBytes(entry.data);
-      if(raw.length>=0xffffffff||name.length>=65535)throw new Error('ZIP 항목 한도 초과');
-      let bytes=raw,method=0;
-      if(!entry.store){
-        try{const stream=new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate-raw'));bytes=new Uint8Array(await new Response(stream).arrayBuffer());method=8;}
-        catch(e){throw new Error('이 브라우저에서 DEFLATE 압축 실패: '+e.message);}
-      }
-      guard(signal);const crc=crc32(raw),local=new DataView(new ArrayBuffer(30)),central=new DataView(new ArrayBuffer(46));
+      const name=TEXT.encode(entry.name);
+      const raw=entry.data instanceof Blob?entry.data:new Blob([entry.data]);
+      if(raw.size>=0xffffffff||name.length>=65535)throw new Error('ZIP 항목 한도 초과');
+      const method=entry.store?0:8;
+      let crc=0xffffffff;
+      const checksum=new TransformStream({
+        transform(chunk,controller){
+          guard(signal);
+          for(const b of chunk)crc=CRC_TABLE[(crc^b)&255]^(crc>>>8);
+          controller.enqueue(chunk);
+        }
+      });
+      let stream=raw.stream().pipeThrough(checksum);
+      if(method)stream=stream.pipeThrough(new CompressionStream('deflate-raw'));
+      const local=new DataView(new ArrayBuffer(30)),central=new DataView(new ArrayBuffer(46));
       const u16=(v,p,n)=>v.setUint16(p,n,true),u32=(v,p,n)=>v.setUint32(p,n,true);
       const now=new Date();const dt=((Math.max(1980,now.getFullYear())-1980)<<9)|((now.getMonth()+1)<<5)|now.getDate(),tm=(now.getHours()<<11)|(now.getMinutes()<<5)|(now.getSeconds()>>1);
-      u32(local,0,0x04034b50);u16(local,4,20);u16(local,6,0x800);u16(local,8,method);u16(local,10,tm);u16(local,12,dt);u32(local,14,crc);u32(local,18,bytes.length);u32(local,22,raw.length);u16(local,26,name.length);
-      u32(central,0,0x02014b50);u16(central,4,20);u16(central,6,20);u16(central,8,0x800);u16(central,10,method);u16(central,12,tm);u16(central,14,dt);u32(central,16,crc);u32(central,20,bytes.length);u32(central,24,raw.length);u16(central,28,name.length);u32(central,42,offset);
-      dataParts.push(local.buffer,name,bytes);centralParts.push(central.buffer,name);offset+=30+name.length+bytes.length;centralSize+=46+name.length;
-      if(offset+centralSize>=0xffffffff)throw new Error('ZIP32 용량 한도 초과');
+      // Streamed entries carry sizes and CRC in a trailing ZIP data descriptor.
+      const flags=sink?0x808:0x800;
+      u32(local,0,0x04034b50);u16(local,4,20);u16(local,6,flags);u16(local,8,method);u16(local,10,tm);u16(local,12,dt);u16(local,26,name.length);
+      let size=0;
+      if(sink){
+        await sink.write(new Blob([local.buffer,name]));
+        await stream.pipeTo(new WritableStream({async write(chunk){
+          guard(signal);
+          size+=chunk.byteLength;
+          if(offset+size>=0xffffffff)throw new Error('ZIP32 용량 한도 초과');
+          await sink.write(chunk);
+        }}),{signal});
+        const descriptor=new DataView(new ArrayBuffer(16));
+        u32(descriptor,0,0x08074b50);u32(descriptor,4,crc^0xffffffff);u32(descriptor,8,size);u32(descriptor,12,raw.size);
+        await sink.write(descriptor.buffer);
+      }else{
+        // Keep stored images as Blob references, even on browsers without a disk picker.
+        let payload=raw;
+        if(method)payload=await new Response(stream).blob();
+        else await stream.pipeTo(new WritableStream(),{signal});
+        size=payload.size;
+        u32(local,14,crc^0xffffffff);u32(local,18,size);u32(local,22,raw.size);
+        dataParts.push(local.buffer,name,payload);
+      }
+      guard(signal);
+      u32(central,0,0x02014b50);u16(central,4,20);u16(central,6,20);u16(central,8,flags);u16(central,10,method);u16(central,12,tm);u16(central,14,dt);u32(central,16,crc^0xffffffff);u32(central,20,size);u32(central,24,raw.size);u16(central,28,name.length);u32(central,42,offset);
+      centralParts.push(central.buffer,name);offset+=30+name.length+size+(sink?16:0);centralSize+=46+name.length;
+      if(offset+centralSize+22>=0xffffffff)throw new Error('ZIP32 용량 한도 초과');
     }
     const end=new DataView(new ArrayBuffer(22));end.setUint32(0,0x06054b50,true);end.setUint16(8,entries.length,true);end.setUint16(10,entries.length,true);end.setUint32(12,centralSize,true);end.setUint32(16,offset,true);
+    if(sink)return sink.write(new Blob([...centralParts,end.buffer]));
     return new Blob([...dataParts,...centralParts,end.buffer],{type:'application/zip'});
+  }
+  // Each volume is an ordinary ZIP. Preserve paths across volumes for extraction into one directory.
+  function zipParts(entries,limit=ZIP_LIMIT){
+    const parts=[];
+    let part=[],size=22;
+    for(const entry of entries){
+      const bytes=entry.data.size+76+2*TEXT.encode(entry.name).length;
+      if(part.length&&(size+bytes>limit||part.length===65534)){
+        parts.push(part);
+        part=[];size=22;
+      }
+      part.push(entry);
+      size+=bytes;
+    }
+    if(part.length)parts.push(part);
+    return parts;
+  }
+  async function writeZipFile(handle,entries,signal){
+    const sink=await handle.createWritable();
+    try{
+      await zip(entries,signal,sink);
+      guard(signal);
+      await sink.close();
+    }catch(error){
+      await sink.abort().catch(()=>{});
+      throw error;
+    }
   }
   async function epub(meta,turns,signal){
     const id='urn:uuid:'+crypto.randomUUID(),title=xml(meta.title),chapters=[];
@@ -468,7 +525,7 @@
     const result=await zip([{name:'mimetype',data:'application/epub+zip',store:true},{name:'META-INF/container.xml',data:'<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles><rootfile full-path="OEBPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'},{name:'OEBPS/book.opf',data:opf},{name:'OEBPS/nav.xhtml',data:nav},...chapters],signal);
     return new Blob([result],{type:'application/epub+zip'});
   }
-  async function renderFile(meta,turns,format,signal){
+  async function renderFile(meta,turns,format,signal,sections=null){
     guard(signal);const h=header(meta);
     if(format==='txt')return new Blob(['\uFEFF',h,'\n\n',...turns.map(t=>turnText(t)+'\n\n')],{type:'text/plain;charset=utf-8'});
     if(format==='md')return new Blob(['# '+meta.title+'\n\n',h,'\n\n',...turns.map(t=>'## TURN '+t.no+'\n\n'+[...(t.user?['**USER**\n\n'+messageText(t.user)]:[]),...t.replies.map(m=>'**CHARACTER**\n\n'+messageText(m)),...t.alts.map((m,i)=>'**다른 버전 '+(i+1)+'**\n\n'+messageText(m))].join('\n\n')+'\n\n')],{type:'text/markdown;charset=utf-8'});
@@ -477,11 +534,11 @@
       return new Blob([JSON.stringify({title:meta.title,meta,messages:rows,alternates:turns.filter(t=>t.alts.length).map(t=>({turn:t.no,messages:t.alts}))},null,2)],{type:'application/json;charset=utf-8'});
     }
     if(format==='epub')return epub(meta,turns,signal);
-    return new Blob(['<!doctype html><html lang="ko"><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>'+esc(meta.title)+'</title><style>body{font:16px/1.75 system-ui,sans-serif;max-width:840px;margin:auto;padding:24px;color:#242424;background:#fff}pre{white-space:pre-wrap}.turn{border-top:1px solid #ddd;padding:18px 0}article{margin:14px 0;padding:12px;background:#f4f6f5;border-radius:8px}h3{font-size:13px;color:#43635a}p{overflow-wrap:anywhere}input{width:100%;padding:10px;box-sizing:border-box} @media(prefers-color-scheme:dark){body{color:#eee;background:#171b1a}article{background:#252c29}h3{color:#9dd8c4}}</style><h1>'+esc(meta.title)+'</h1><pre>'+esc(h)+'</pre><label>대화 검색 <input id="q" type="search"></label>',...turns.map(t=>htmlTurn(t)),'<script>document.getElementById("q").addEventListener("input",e=>{let q=e.target.value.toLowerCase();document.querySelectorAll(".turn").forEach(t=>t.hidden=!t.textContent.toLowerCase().includes(q));});</script></html>'],{type:'text/html;charset=utf-8'});
+    return new Blob(['<!doctype html><html lang="ko"><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>'+esc(meta.title)+'</title><style>body{font:16px/1.75 system-ui,sans-serif;max-width:840px;margin:auto;padding:24px;color:#242424;background:#fff}pre{white-space:pre-wrap}.turn{border-top:1px solid #ddd;padding:18px 0}article{margin:14px 0;padding:12px;background:#f4f6f5;border-radius:8px}h3{font-size:13px;color:#43635a}p{overflow-wrap:anywhere}img{max-width:100%;height:auto}input{width:100%;padding:10px;box-sizing:border-box} @media(prefers-color-scheme:dark){body{color:#eee;background:#171b1a}article{background:#252c29}h3{color:#9dd8c4}}</style><h1>'+esc(meta.title)+'</h1><pre>'+esc(h)+'</pre><label>대화 검색 <input id="q" type="search"></label>',...(sections??turns.map(t=>htmlTurn(t))),'<script>document.getElementById("q").addEventListener("input",e=>{let q=e.target.value.toLowerCase();document.querySelectorAll(".turn").forEach(t=>t.hidden=!t.textContent.toLowerCase().includes(q));});</script></html>'],{type:'text/html;charset=utf-8'});
   }
 
   const ZIP_LIMIT = 512 * 1024 * 1024;
-  const ARCHIVE_LIMIT_MESSAGE = 'ZIP 메모리 안전 한도 512MB 초과. 더 적은 채팅방을 선택하거나 이미지 저장을 끄고 다시 시도해 주세요.';
+  const standaloneHtml = o => !o.archive && o.formats.length===1 && o.formats[0]==='html';
   const IMAGE_LIMIT = 12 * 1024 * 1024;
   const IMAGE_TYPES = new Map([
     ['image/png', ['png', /^\x89PNG\r\n\x1a\n/]],
@@ -564,15 +621,16 @@
     return prefix+chunks.join('');
   }
   function archiveMessage(raw, opts, assets, turn) {
-    const m = msg(raw, opts.archiveImages ? {...opts,imageMarkdown:false,imageUrls:false} : opts);
-    const attached = new Set(m.images);
+    const standalone=standaloneHtml(opts);
+    // Parse Markdown before removing bare image URLs so each cleanup option is independent.
+    const m = msg(raw, opts.archiveImages ? {...opts,imageMarkdown:standalone&&opts.imageMarkdown,imageUrls:false} : opts);
+    const attached = new Set(standalone&&opts.imageUrls?[]:m.images);
     const inline = new Set();
     function image(value) {
       const url = archiveImageUrl(value) || value;
-      if (!assets.has(url)) assets.set(url, {index:assets.size+1, turns:new Set(), uses:0});
+      if (!assets.has(url)) assets.set(url, {index:assets.size+1, turns:new Set()});
       const asset = assets.get(url);
       asset.turns.add(turn);
-      asset.uses++;
       return asset;
     }
     const parts = [];
@@ -581,11 +639,12 @@
       let start = 0;
       for (const match of m.content.matchAll(matches)) {
         parts.push(m.content.slice(start, match.index));
+        start = match.index + match[0].length;
+        if(standalone&&opts.imageUrls&&/^https?:/i.test(match[0]))continue;
         const url = /^https?:/i.test(match[0])
           ? match[0] : (match[0].match(/!\[[^\]\n]*\]\(((?:[^()\n]|\([^()\n]*\))*)\)/)?.[1].trim().match(/^<?([^\s<>]+)>?/)?.[1] || '');
         inline.add(archiveImageUrl(url) || url);
         parts.push(image(url));
-        start = match.index + match[0].length;
       }
       parts.push(m.content.slice(start));
       for (const url of attached) if (!inline.has(archiveImageUrl(url) || url)) parts.push(image(url));
@@ -606,7 +665,7 @@
     const sections = turns.map(t=>'<section id="turn-'+t.no+'"><h2>'+label(t.no)+'</h2>'+
       t.messages.map(({role, parts})=>'<article><h3>'+esc(role)+'</h3><div class="prose">'+
         parts.map(part=>typeof part==='string' ? esc(part) : part.path
-          ? '<img src="'+esc(part.path)+'" srcset="'+part.dataUrl+' 1x" alt="상황 이미지" loading="lazy" decoding="async">'
+          ? '<img src="'+esc(part.path)+'" alt="상황 이미지" loading="lazy" decoding="async">'
           : '<span class="missing">오프라인 이미지 없음 · '+esc(part.error)+'</span>').join('')+'</div></article>').join('')+'</section>');
     const extras = [];
     if (meta.profile) extras.push(['대화 프로필',meta.profile.name+'\n'+meta.profile.information]);
@@ -633,7 +692,7 @@
       ...extras.map(([name, value])=>'<details><summary>'+esc(name)+'</summary><div class="prose">'+esc(value)+'</div></details>'),
       ...sections,'</main></body></html>'],{type:'text/html;charset=utf-8'});
   }
-  async function buildArchive(meta, raw, opts, base, signal, budget = ZIP_LIMIT, fetchImage = fetchArchiveImage) {
+  async function buildArchive(meta, raw, opts, base, signal, fetchImage = fetchArchiveImage) {
     const assets = new Map();
     const turns = [];
     for (const t of raw) {
@@ -646,46 +705,50 @@
       if (opts.alts) t.alts.forEach((m,i)=>add(m,'다른 버전 '+(i+1)));
       turns.push({no:t.no,messages});
     }
-    const queue = assets.entries(), files = [], control = new AbortController();
-    const stop = () => control.abort(signal.reason);
-    signal?.addEventListener('abort',stop,{once:true});
-    let used = 0;
+    const queue = assets.entries(), files = [];
+    const inline=standaloneHtml(opts);
     async function worker() {
       for (const [url, asset] of queue) {
-        guard(control.signal);
-        const result = await fetchImage(url,control.signal);
-        guard(control.signal);
+        guard(signal);
+        const result = await fetchImage(url,signal);
+        guard(signal);
         if (result.error) { asset.error = result.error; continue; }
         const {data,extension} = result;
-        const prefix = 'data:'+data.type+';base64,';
-        // A mobile preview may only have permission to read the HTML. Prefer the
-        // inline source there and keep the original relative path as a fallback.
-        used += data.size + asset.uses * (prefix.length + 4 * Math.ceil(data.size / 3));
-        if (used > budget) {
-          const error = new Error(ARCHIVE_LIMIT_MESSAGE);
-          control.abort(error);
-          throw error;
+        if(inline){
+          const dataUrl=await archiveImageDataUrl(data,'data:'+data.type+';base64,',signal);
+          asset.image=new Blob(['<img loading="lazy" decoding="async" alt="상황 이미지" src="',dataUrl,'">']);
+          continue;
         }
-        asset.dataUrl = await archiveImageDataUrl(data,prefix,control.signal);
         asset.path = 'images/'+String(asset.index).padStart(4,'0')+'.'+extension;
         files.push({name:base+'/'+asset.path,data,store:true});
       }
     }
-    try {
-      guard(signal);
-      const results = await Promise.allSettled([worker(),worker()]);
-      guard(signal);
-      const rejected = results.find(r=>r.status==='rejected');
-      if (rejected) throw rejected.reason;
-    } finally { signal?.removeEventListener('abort',stop); }
+    guard(signal);
+    const results = await Promise.allSettled([worker(),worker()]);
+    guard(signal);
+    const rejected = results.find(r=>r.status==='rejected');
+    if (rejected) throw rejected.reason;
     const failures = [...assets.values()].filter(a=>a.error);
+    if(inline){
+      const sections=turns.map(t=>{
+        const parts=['<section class="turn"><h2>TURN '+t.no+'</h2>'];
+        for(const m of t.messages){
+          parts.push('<article><h3>'+esc(m.role)+'</h3><p class="body">');
+          for(const part of m.parts)parts.push(typeof part==='string'?esc(part).replace(/\n/g,'<br/>'):
+            part.image||'<span>오프라인 이미지 없음 · '+esc(part.error)+'</span>');
+          parts.push('</p></article>');
+        }
+        return new Blob([...parts,'</section>']);
+      });
+      const data=await renderFile(meta,[], 'html',signal,sections);
+      return {files:[{name:base+'.html',data}],count:meta.turnCount,imageFailures:failures.length};
+    }
     files.sort((a,b)=>a.name.localeCompare(b.name));
     if (failures.length) {
       const report = failures.map(a=>'이미지 '+a.index+' · '+[...a.turns].map(n=>n===0?'프롤로그':n+'턴').join(', ')+' · '+a.error);
       files.push({name:base+'/이미지-저장-실패.txt',data:new Blob(['\uFEFF',report.join('\n'),'\n'],{type:'text/plain;charset=utf-8'})});
     }
     files.unshift({name:base+'/소장본.html',data:renderArchive(meta,turns)});
-    if (files.reduce((n,f)=>n+f.data.size,0)>budget) throw new Error(ARCHIVE_LIMIT_MESSAGE);
     return {files,count:meta.turnCount,imageFailures:failures.length};
   }
   async function buildFiles(room,detail,raw,opts,number,now,profile,memories,signal,incremental=null,archiveContext={}){
@@ -694,27 +757,34 @@
       const base = safeName(meta.title)+'_'+String(number).padStart(3,'0')+'_'+meta.turnCount+'턴';
       let folder = base;
       for (let i=2; archiveContext.folders?.has(folder.toLocaleLowerCase('ko-KR')); i++) folder = base+'_'+i;
-      const result = await buildArchive(meta,raw,opts,folder,signal,archiveContext.budget,archiveContext.fetchImage);
+      const result = await buildArchive(meta,raw,opts,folder,signal,archiveContext.fetchImage);
       archiveContext.folders?.add(folder.toLocaleLowerCase('ko-KR'));
       return result;
     }
     const selection=incremental?raw.filter(t=>t.no>=incremental.from&&t.no<=incremental.to):raw;
     if(incremental&&(!selection.length||selection.length!==incremental.to-incremental.from+1))throw new Error('증분 저장 범위가 올바르지 않습니다.');
-    const turns=cleanThread(selection,opts),meta=metadata(room,detail,opts,raw,now,profile,memories);
+    const inline=standaloneHtml(opts);
+    const turns=inline?selection.filter(t=>!opts.excludePrologue||!t.prologue):cleanThread(selection,opts),meta=metadata(room,detail,opts,raw,now,profile,memories);
     if(incremental)meta.scope='incremental';
     const n=opts.split?opts.splitSize:Infinity;
     const size=Number.isFinite(n)?n:Math.max(1,turns.length);
     const chunks=[];const lead=turns[0]?.prologue?1:0;if(turns.length<=lead)chunks.push(turns);else for(let i=lead;i<turns.length;i+=size)chunks.push(turns.slice(i===lead?0:i,i+size));
     const base=safeName(meta.title)+'_'+String(number).padStart(3,'0')+'_'+meta.turnCount+'턴'+(incremental?'_T'+incremental.from+'-T'+incremental.to:'');
-    const files=[];
+    const files=[];let imageFailures=0;
     for(let i=0;i<chunks.length;i++){
       const part=chunks.length>1?'_part'+String(i+1).padStart(3,'0'):'';
       const chunk=chunks[i],partMeta={...meta,range:chunk.length?[chunk[0].no,chunk.at(-1).no]:[]};
+      if(inline){
+        const result=await buildArchive(partMeta,chunk,{...opts,archiveImages:true},base+part,signal,archiveContext.fetchImage);
+        files.push(...result.files);
+        imageFailures+=result.imageFailures;
+        continue;
+      }
       for(const format of opts.formats){
         guard(signal);files.push({name:base+part+'.'+format,data:await renderFile(partMeta,chunk,format,signal)});
       }
     }
-    return {files,count:meta.turnCount};
+    return {files,count:meta.turnCount,imageFailures};
   }
 
   // The selection control applies to the currently visible list; global clear is separate.
@@ -800,7 +870,7 @@
     return rows.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).slice(0,HISTORY_LIMIT);
   }
   // Node tests use a deliberately separate entry point; no browser globals are exposed.
-  if(typeof module==='object'&&module.exports){module.exports={DEFAULT,safeName,allocateNumbers,pages,listRooms,toThread,cleanText,cleanThread,stripOoc,normalizeOptions,backupState,filterRooms,routeInfo,readRoomCache,appendHistory,historyView,jobOverview,checkpointValid,makeCheckpoint,incrementalRange,CACHE_TTL,HISTORY_LIMIT,profileFor,getMemories,loadProfileCatalog,optionalExtras,extraNotice,extraNoticeSummary,metadata,renderFile,buildFiles,archiveJobOptions,archiveImageUrl,fetchArchiveImage,zip,selectionState,applyVisibleSelection};return;}
+  if(typeof module==='object'&&module.exports){module.exports={DEFAULT,safeName,allocateNumbers,pages,listRooms,toThread,cleanText,cleanThread,stripOoc,normalizeOptions,backupState,filterRooms,routeInfo,readRoomCache,appendHistory,historyView,jobOverview,checkpointValid,makeCheckpoint,incrementalRange,CACHE_TTL,HISTORY_LIMIT,profileFor,getMemories,loadProfileCatalog,optionalExtras,extraNotice,extraNoticeSummary,metadata,renderFile,buildFiles,archiveJobOptions,archiveImageUrl,fetchArchiveImage,zip,writeZipFile,zipParts,selectionState,applyVisibleSelection};return;}
   const root=document.createElement('div');root.id='crack-log-backup-root';
   if(document.getElementById(root.id))return;
   document.documentElement.appendChild(root);
@@ -909,15 +979,15 @@
       </main>
     </div>
     <footer>
-      <div class="archive-mode" id="archiveModeRow"><label class="opt"><input type="checkbox" id="archiveMode"> HTML 소장본</label><label class="opt" id="archiveImagesLabel" hidden><input type="checkbox" id="archiveImages"> 이미지 함께 저장</label><span class="muted" id="archiveHint" hidden>ZIP · 전체 저장만 지원 · 분할 및 증분 사용 불가</span></div>
+      <div class="archive-mode" id="archiveModeRow"><label class="opt"><input type="checkbox" id="archiveMode"> HTML 소장본</label><label class="opt" id="archiveImagesLabel" hidden><input type="checkbox" id="archiveImages"> 이미지 함께 저장</label><span class="muted" id="archiveHint" hidden>기본 모드 · ZIP 전체 저장</span></div>
       <div id="saveOptionsBar"><div id="deliveryRow"><div class="delivery-choices" role="radiogroup" aria-label="저장 방식"><label title="ZIP 압축"><input type="radio" name="delivery" value="zip" aria-label="ZIP 압축" checked> ZIP</label><label><input type="radio" name="delivery" value="individual"> 개별 파일</label></div></div><div class="formats" id="formats" role="group" aria-label="저장 형식"></div><span id="zipHint" hidden>대량 저장은 ZIP 권장</span></div>
       <div id="currentActions" class="save-controls" hidden><button class="primary" id="currentSave"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span>현재 방 저장</span></button></div>
       <div id="bulkActions" class="save-controls"><button id="bulkSave" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg><span id="bulkSaveLabel">선택 방 저장</span></button></div>
-      <div id="jobpanel" hidden><div id="jobNotice"><div class="status" id="status" role="status" aria-live="polite">준비</div><button id="jobToggle" aria-controls="jobdetails" aria-expanded="false" aria-label="작업 내역 펼치기" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><span>작업 내역</span><svg class="detail-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="jobDismiss" aria-label="작업 안내 닫기" hidden>×</button></div><div id="progressMeta" hidden><span>처리 진행률</span><span id="progressText"></span></div><progress id="progress" aria-label="채팅방 처리 진행률" value="0" max="1" hidden></progress><div id="jobdetails" hidden><p id="jobMessage" hidden></p><div id="jobrows"></div></div><div class="row job-actions" id="jobActions" hidden><button id="cancel" hidden>작업 중지</button><button id="retry" hidden>실패 항목 재시도</button><button id="saveReady" hidden>생성 완료 ZIP 저장</button></div></div>
+      <div id="jobpanel" hidden><div id="jobNotice"><div class="status" id="status" role="status" aria-live="polite">준비</div><button id="jobToggle" aria-controls="jobdetails" aria-expanded="false" aria-label="작업 내역 펼치기" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg><span>작업 내역</span><svg class="detail-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button id="jobDismiss" aria-label="작업 안내 닫기" hidden>×</button></div><div id="progressMeta" hidden><span>처리 진행률</span><span id="progressText"></span></div><progress id="progress" aria-label="채팅방 처리 진행률" value="0" max="1" hidden></progress><div id="jobdetails" hidden><p id="jobMessage" hidden></p><div id="jobrows"></div></div><div class="row job-actions" id="jobActions" hidden><button id="cancel" hidden>작업 중지</button><button id="retry" hidden>실패 항목 재시도</button><button id="savePart" hidden>분할 ZIP 저장</button><button id="saveReady" hidden>생성 완료 ZIP 저장</button></div></div>
     </footer>
   </div></div>`;
   const $=id=>shadow.getElementById(id);
-  const setStatus=(t,summary=false)=>{state.rawStatus=t;state.statusIsSummary=summary;state.noticeDismissed=false;refreshJobPanel();};
+  const setStatus=(t,summary=false,kind='')=>{state.statusKind=kind;state.rawStatus=t;state.statusIsSummary=summary;state.noticeDismissed=false;refreshJobPanel();};
   const state={rooms:[],chosen:new Set(),account:null,numbers:new Map(),history:{},busy:false,loadingRooms:false,rawStatus:"준비",statusIsSummary:false,noticeDismissed:false,jobDismissed:false,detailsOpen:false,abort:null,warnings:[],job:null,opts:options(),currentOpts:null,currentDraftId:null,currentDraftScope:'full',tab:'all',loaded:false,cacheAt:0,cacheMode:false,events:[],verified:false};
   const cleanOpts=[['excludePrologue','프롤로그 제외'],['imageMarkdown','이미지 마크다운 제거'],['imageUrls','이미지 URL 제거'],['comments','주석 제거'],['ooc','OOC 태그 / 블록 제거'],['blankLines','연속 빈 줄 정리'],['markdown','마크다운 장식 제거']];
   const extensionOpts=[['wish','Wish Core 주입 블록 제거'],['lore','Lore OOC 제거']];
@@ -1089,7 +1159,7 @@
     $('jobpanel').hidden=!show;
     if($('status').textContent!==text)$('status').textContent=text;
     $('status').title=text;
-    $('jobNotice').dataset.kind=state.busy?'busy':(!idle&&!state.statusIsSummary?'error':overview.failed||overview.pending?'error':overview.notice||overview.ready||state.warnings.length?'warning':overview.complete?'ok':'idle');
+    $('jobNotice').dataset.kind=state.busy?'busy':state.statusKind||(!idle&&!state.statusIsSummary?'error':overview.failed||overview.pending?'error':overview.notice||overview.ready||state.warnings.length?'warning':overview.complete?'ok':'idle');
     $('jobToggle').hidden=!hasDetail;
     $('jobToggle').setAttribute('aria-label',state.detailsOpen?'작업 내역 접기':'작업 내역 펼치기');$('jobToggle').setAttribute('aria-expanded',String(hasDetail&&state.detailsOpen));
     $('jobDismiss').hidden=state.busy||pendingActions||!show;
@@ -1107,7 +1177,15 @@
     const overview=jobOverview(state.job?.rows||[]);$('retry').hidden=!overview.retryable||state.busy;$('retry').disabled=state.busy;$('retry').textContent=state.job?.rows.some(r=>r.needsFull)?'전체 저장으로 다시 시도':'미완료 '+overview.retryable+'개 방 재시도';
     $('saveReady').hidden=state.busy||state.job?.delivery!=='zip'||!state.job?.rows.some(r=>r.status==='ready'&&r.files?.length);$('saveReady').disabled=state.busy;
     if(!state.verified&&state.job?.account){$('retry').hidden=true;$('saveReady').hidden=true;}
-    $('jobActions').hidden=['cancel','retry','saveReady'].every(id=>$(id).hidden);
+    const plan=state.job?.zipPlan;
+    $('savePart').hidden=$('saveReady').hidden||!plan||plan.parts.length<2;
+    if(plan){
+      $('savePart').textContent='분할 ZIP 저장 ('+(plan.index+1)+'/'+plan.parts.length+')';
+      $('saveReady').textContent='ZIP 하나로 스트리밍 저장';
+      if(!canStreamZip()||plan.index||!plan.single)$('saveReady').hidden=true;
+      if(plan.index)$('retry').hidden=true;
+    }else $('saveReady').textContent='생성 완료 ZIP 저장';
+    $('jobActions').hidden=['cancel','retry','savePart','saveReady'].every(id=>$(id).hidden);
     for(const id of ['code','split','splitSize'])$(id).disabled=state.busy||(id!=='code'&&state.opts.archive)||(id==='splitSize'&&!state.opts.split);
     for(const id of ['currentCode','currentSplit','currentSplitSize'])$(id).disabled=state.busy||(id!=='currentCode'&&state.currentOpts.archive)||(id==='currentSplitSize'&&!state.currentOpts.split);
     const selection=selectionState(rows,state.chosen,filterActive());
@@ -1128,7 +1206,8 @@
     $('archiveMode').disabled=state.busy;
     $('archiveImages').disabled=state.busy||!o.archive;
     $('archiveImagesLabel').hidden=!o.archive;
-    $('archiveHint').hidden=!o.archive;
+    $('archiveHint').hidden=!o.archive&&!standaloneHtml(o);
+    $('archiveHint').textContent=o.archive?'기본 모드 · ZIP 전체 저장 · 압축 해제 후 images 폴더와 함께 열기':'단일 HTML 모드 · 이미지 제거 설정 적용';
     const singleCurrent=current&&!o.archive&&!o.split&&o.formats.length===1;
     $('deliveryRow').hidden=singleCurrent;
     const estimated=count*o.formats.length,zipHint=delivery()==='individual'&&estimated>=20;
@@ -1195,7 +1274,7 @@
   }
   async function exclusive(task){
     if(state.busy)return;
-    state.busy=true;state.noticeDismissed=false;state.detailsOpen=false;state.statusIsSummary=false;state.abort=new AbortController();renderRooms();
+    state.busy=true;state.statusKind='';state.noticeDismissed=false;state.detailsOpen=false;state.statusIsSummary=false;state.abort=new AbortController();renderRooms();
     try{
       if(navigator.locks)await navigator.locks.request(PREFIX+'job',{ifAvailable:true},async lock=>{if(!lock)throw new Error('다른 탭에서 백업 작업 중입니다.');await task(state.abort.signal);});
       else await task(state.abort.signal);
@@ -1301,46 +1380,77 @@
     state.events=appendHistory(state.events,event);
     try{writeLocal(job.account+':events',state.events);}catch(e){console.warn('Crack Log Backup: 작업 이력 저장 실패',e);}
   }
-  const recordHandoff=(job,row)=>recordAttempt(job,row,'handed');
-  async function packageReady(job,signal){
+  function recordHandoff(job,row){
+    row.files=null;
+    row.status=row.imageFailures?'partial':'handed';
+    if(row.imageFailures)row.error='이미지 '+row.imageFailures+'개 누락 · '+(job.opts.archive?'ZIP의 이미지-저장-실패.txt 참조':'HTML 본문 참조');
+    recordAttempt(job,row,row.status);
+  }
+  function canStreamZip(){return typeof window.showSaveFilePicker==='function';}
+  function zipName(job){
+    const partial=job.rows.some(r=>r.imageFailures||!['ready','handed'].includes(r.status));
+    return 'Crack_Backup_'+stamp(new Date())+(partial?'_partial':'')+'.zip';
+  }
+  async function packageReady(job,signal,handle=null,split=false){
     const ready=job.rows.filter(r=>r.status==='ready'&&r.files?.length);
     if(!ready.length)return false;
-    const incomplete=job.rows.some(r=>r.status!=='ready'&&r.status!=='handed'&&r.status!=='partial');
-    if(incomplete&&!confirm('완료된 채팅방만 ZIP으로 저장할까요? 실패 항목은 별도 재시도할 수 있습니다.'))return false;
-    const partial = incomplete||ready.some(r=>r.imageFailures);
-    setStatus('ZIP DEFLATE 압축 중…');
     const entries=ready.flatMap(r=>r.files);
-    if(entries.reduce((n,f)=>n+f.data.size,0)>ZIP_LIMIT)throw new Error(job.opts.archive?ARCHIVE_LIMIT_MESSAGE:'ZIP 메모리 안전 한도 512MB 초과. 개별 파일 또는 작은 묶음으로 다시 저장해 주세요.');
-    const blob=await zip(entries,signal);guard(signal);
-    download({name:'Crack_Backup_'+stamp(new Date())+(partial?'_partial':'')+'.zip',data:blob});
-    for(const r of ready){
-      r.files=null;
-      if(r.imageFailures){
-        r.status='partial';r.error='이미지 '+r.imageFailures+'개 누락 · ZIP의 이미지-저장-실패.txt 참조';
-        recordAttempt(job,r,'partial');
-      }else{
-        r.status='handed';recordHandoff(job,r);
+    if(!job.zipPlan){
+      const parts=zipParts(entries);
+      const size=entries.reduce((n,f)=>n+f.data.size,0);
+      if(parts.length>1||size>ZIP_LIMIT){
+        const single=entries.length<65535&&size<0xffffffff;
+        if(parts.length>1||(single&&canStreamZip())){
+          job.zipPlan={parts,index:0,single,name:zipName(job).slice(0,-4)};
+          setStatus(parts.length>1?'대용량 ZIP · 분할 저장 시 모든 ZIP을 같은 폴더에 풀어 주세요.':'대용량 파일 · ZIP 저장 위치를 선택해 주세요.',false,'warning');
+          return false;
+        }
       }
     }
+    const plan=job.zipPlan;
+    const incomplete=job.rows.some(r=>r.status!=='ready'&&r.status!=='handed'&&r.status!=='partial');
+    if(incomplete&&!plan?.index&&!confirm('완료된 채팅방만 ZIP으로 저장할까요? 실패 항목은 별도 재시도할 수 있습니다.'))return false;
+    if(split){
+      const number=plan.index+1,total=plan.parts.length;
+      setStatus('분할 ZIP 생성 중 · '+number+'/'+total);
+      const files=plan.parts[plan.index];
+      let data=await zip(files,signal);
+      // Incompressible DEFLATE data can grow slightly. STORE fits the exact planned size.
+      if(data.size>ZIP_LIMIT&&files.length>1)data=await zip(files.map(f=>({...f,store:true})),signal);
+      guard(signal);
+      download({name:plan.name+'_part'+String(number).padStart(3,'0')+'_of_'+total+'.zip',data});
+      if(++plan.index<total){
+        setStatus(number+'/'+total+' 다운로드 요청 완료 · 다음 분할 ZIP을 저장해 주세요.',false,'warning');
+        return false;
+      }
+    }else if(handle){
+      setStatus('ZIP을 디스크에 기록 중…');
+      await writeZipFile(handle,entries,signal);
+    }else{
+      setStatus('ZIP DEFLATE 압축 중…');
+      const blob=await zip(entries,signal);
+      guard(signal);
+      download({name:zipName(job),data:blob});
+    }
+    job.zipPlan=null;
+    for(const row of ready)recordHandoff(job,row);
     renderJob();return true;
   }
   async function runJob(job,signal){
+    job.zipPlan=null;
     let get,acct;try{get=makeClient(signal);acct=await account(get);guard(signal);}catch(e){clearAccountView();throw e;}
     if(job.account&&job.account!==acct){state.job=null;clearAccountView();throw new Error('계정이 변경되었습니다. 전체 목록을 다시 불러와 주세요.');}
     job.account=acct;useAccount(acct);state.job=job;renderJob();
-    const archiveContext={folders:new Set(),budget:ZIP_LIMIT};
+    const archiveContext={folders:new Set()};
     if(job.opts.archive)for(const row of job.rows)if(row.status==='ready'&&row.files?.length){
       archiveContext.folders.add(row.files[0].name.split('/')[0].toLocaleLowerCase('ko-KR'));
-      archiveContext.budget-=row.files.reduce((n,f)=>n+f.data.size,0);
     }
-    let archiveLimit=false;
     let catalog=null;
     try{if(job.opts.profile&&job.scope!=='delta')catalog=await loadProfileCatalog(get,acct,signal);}
     catch(e){for(const row of job.rows)if(['waiting','failed','cancelled','partial'].includes(row.status)){row.status=signal.aborted?'cancelled':'failed';row.error=e.message||'프로필 조회 실패';recordAttempt(job,row,row.status);}renderJob();throw e;}
     let stopped=false;
     for(const row of job.rows){
       if(!['waiting','failed','cancelled','partial'].includes(row.status))continue;
-      if(archiveLimit){row.status='waiting';continue;}
       if(signal.aborted||stopped){row.status='cancelled';row.error='요청 중지';recordAttempt(job,row,row.status);continue;}
       row.status='fetching';row.error='';row.needsFull=false;row.profileMissing=false;row.memoryWarning=false;renderJob();
       try{
@@ -1368,11 +1478,10 @@
         setStatus(actual.title+' · '+(job.opts.archive?'HTML 소장본':job.opts.formats.map(f=>f.toUpperCase()).join(' / '))+' 생성 중');
         const result=await buildFiles(actual,detail,thread,job.opts,number,job.now,extras.profile,extras.memories,signal,range,archiveContext);
         guard(signal);row.files=result.files;row.status='ready';row.imageFailures=result.imageFailures||0;
-        if(job.opts.archive)archiveContext.budget-=result.files.reduce((n,f)=>n+f.data.size,0);
         row.backup={count:result.count,sourceTime:actual.sourceTime||row.room.sourceTime||0,checkpoint};row.fileCount=result.files.length;
         if(job.delivery==='individual'){
           for(const [i,f] of row.files.entries()){if(i)await sleep(420,signal);guard(signal);download(f);}
-          row.status='handed';row.files=null;recordHandoff(job,row);
+          recordHandoff(job,row);
           await sleep(420,signal);
         }
       }catch(e){
@@ -1381,13 +1490,13 @@
         row.needsFull=!signal.aborted&&e instanceof FullBackupRequired;
         recordAttempt(job,row,row.status);
         if([401,403,429].includes(e.status))stopped=true;
-        if(e.message===ARCHIVE_LIMIT_MESSAGE)archiveLimit=true;
       }
       renderJob();
     }
     renderJob();
-    if(archiveLimit){setStatus(ARCHIVE_LIMIT_MESSAGE);return;}
-    if(job.delivery==='zip'&&!signal.aborted)await packageReady(job,signal);
+    if(job.delivery==='zip'&&!signal.aborted&&job.rows.some(r=>r.status==='ready')){
+      if(!await packageReady(job,signal))return;
+    }
     setStatus(jobOverview(job.rows).summary+(signal.aborted?' · 중지됨':''),true);
   }
   function startJob(rooms,mode,acct,jobOpts=state.opts,scope='full',origin='bulk'){
@@ -1414,6 +1523,27 @@
     state.rawStatus='미완료 방 재시도 준비 중';
     return exclusive(signal=>runJob(job,signal));
   };
-  $('saveReady').onclick=()=>{if(state.job)exclusive(async signal=>{const get=makeClient(signal);const acct=await account(get);if(acct!==state.job.account){state.job=null;clearAccountView();throw new Error('계정 변경: 보류 파일 저장 중지');}useAccount(acct);if(await packageReady(state.job,signal))setStatus('ZIP 파일을 브라우저로 전달했습니다.'+extraNoticeSummary(state.job.rows),true);});};
+  async function savePrepared(split){
+    const job=state.job;
+    if(!job||state.busy)return;
+    // Pick the destination during the click, before account verification consumes user activation.
+    let handle=null;
+    if(!split&&job.zipPlan&&canStreamZip()){
+      try{handle=await window.showSaveFilePicker({suggestedName:zipName(job)});}
+      catch(e){return setStatus(e.name==='AbortError'?'저장 취소 · 다시 저장할 수 있습니다.':e.message);}
+    }
+    if(job!==state.job||state.busy)return;
+    return exclusive(async signal=>{
+      const acct=await account(makeClient(signal));
+      if(acct!==job.account){state.job=null;clearAccountView();throw new Error('계정 변경: 보류 파일 저장 중지');}
+      useAccount(acct);
+      if(await packageReady(job,signal,handle,split)){
+        if(split)setStatus('분할 ZIP을 같은 폴더에 모두 풀어 주세요. · '+jobOverview(job.rows).summary,false,jobOverview(job.rows).complete?'ok':'warning');
+        else setStatus(jobOverview(job.rows).summary,true);
+      }
+    });
+  }
+  $('saveReady').onclick=()=>savePrepared(false);
+  $('savePart').onclick=()=>savePrepared(true);
   showTab('all');renderRooms();
 })();
