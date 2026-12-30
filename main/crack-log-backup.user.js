@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crack Log Backup
 // @namespace    local.crack.log-backup
-// @version      0.8.0
+// @version      0.8.1
 // @description  현재 채팅방과 선택한 전체 채팅방의 대화록을 로컬에 백업합니다.
 // @match        https://crack.wrtn.ai/*
 // @run-at       document-idle
@@ -10,7 +10,7 @@
 // ==/UserScript==
 (() => {
   'use strict';
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.1';
   const BASE = 'https://crack-api.wrtn.ai';
   const PREFIX = 'crack-log-backup:v1:';
   const FORMAT = ['txt', 'html', 'md', 'json', 'epub'];
@@ -692,7 +692,7 @@
       ...extras.map(([name, value])=>'<details><summary>'+esc(name)+'</summary><div class="prose">'+esc(value)+'</div></details>'),
       ...sections,'</main></body></html>'],{type:'text/html;charset=utf-8'});
   }
-  async function buildArchive(meta, raw, opts, base, signal, fetchImage = fetchArchiveImage) {
+  async function buildArchive(meta, raw, opts, base, signal, fetchImage = fetchArchiveImage, onProgress, part = 1, parts = 1) {
     const assets = new Map();
     const turns = [];
     for (const t of raw) {
@@ -707,23 +707,30 @@
     }
     const queue = assets.entries(), files = [];
     const inline=standaloneHtml(opts);
+    let done=0, failed=0;
+    const report=()=>onProgress?.({done,total:assets.size,failed,part,parts});
     async function worker() {
       for (const [url, asset] of queue) {
         guard(signal);
         const result = await fetchImage(url,signal);
         guard(signal);
-        if (result.error) { asset.error = result.error; continue; }
-        const {data,extension} = result;
-        if(inline){
+        if(result.error){
+          asset.error=result.error;
+          failed++;
+        }else if(inline){
+          const {data}=result;
           const dataUrl=await archiveImageDataUrl(data,'data:'+data.type+';base64,',signal);
           asset.image=new Blob(['<img loading="lazy" decoding="async" alt="상황 이미지" src="',dataUrl,'">']);
-          continue;
+        }else{
+          asset.path='images/'+String(asset.index).padStart(4,'0')+'.'+result.extension;
+          files.push({name:base+'/'+asset.path,data:result.data,store:true});
         }
-        asset.path = 'images/'+String(asset.index).padStart(4,'0')+'.'+extension;
-        files.push({name:base+'/'+asset.path,data,store:true});
+        done++;
+        report();
       }
     }
     guard(signal);
+    if(assets.size)report();
     const results = await Promise.allSettled([worker(),worker()]);
     guard(signal);
     const rejected = results.find(r=>r.status==='rejected');
@@ -757,7 +764,7 @@
       const base = safeName(meta.title)+'_'+String(number).padStart(3,'0')+'_'+meta.turnCount+'턴';
       let folder = base;
       for (let i=2; archiveContext.folders?.has(folder.toLocaleLowerCase('ko-KR')); i++) folder = base+'_'+i;
-      const result = await buildArchive(meta,raw,opts,folder,signal,archiveContext.fetchImage);
+      const result = await buildArchive(meta,raw,opts,folder,signal,archiveContext.fetchImage,archiveContext.onProgress);
       archiveContext.folders?.add(folder.toLocaleLowerCase('ko-KR'));
       return result;
     }
@@ -775,7 +782,7 @@
       const part=chunks.length>1?'_part'+String(i+1).padStart(3,'0'):'';
       const chunk=chunks[i],partMeta={...meta,range:chunk.length?[chunk[0].no,chunk.at(-1).no]:[]};
       if(inline){
-        const result=await buildArchive(partMeta,chunk,{...opts,archiveImages:true},base+part,signal,archiveContext.fetchImage);
+        const result=await buildArchive(partMeta,chunk,{...opts,archiveImages:true},base+part,signal,archiveContext.fetchImage,archiveContext.onProgress,i+1,chunks.length);
         files.push(...result.files);
         imageFailures+=result.imageFailures;
         continue;
@@ -1167,7 +1174,16 @@
     $('jobMessage').hidden=!showMessage;$('jobMessage').textContent=showMessage?raw:'';
     $('jobrows').hidden=!hasRows;
     $('progress').hidden=!active;$('progressMeta').hidden=!active;
-    if(active){$('progress').max=Math.max(1,rows.length);$('progress').value=overview.processed;$('progressText').textContent=overview.processed+'/'+rows.length+'방 · '+Math.round(100*overview.processed/Math.max(1,rows.length))+'%';}
+    if(active){
+      const images=job.imageProgress;
+      const done=images?.done??overview.processed,total=images?.total??rows.length;
+      const label=images?'이미지 '+done+'/'+total+'장':done+'/'+total+'방';
+      const part=images?.parts>1?'분할 '+images.part+'/'+images.parts+' · ':'';
+      const failed=images?.failed?' · 실패 '+images.failed+'장':'';
+      $('progress').max=total;
+      $('progress').value=done;
+      $('progressText').textContent=part+label+' · '+Math.floor(100*done/total)+'%'+failed;
+    }
   }
   $('jobToggle').onclick=()=>{state.detailsOpen=!state.detailsOpen;refreshJobPanel();};
   $('jobDismiss').onclick=()=>{if($('jobDismiss').hidden)return;state.noticeDismissed=true;state.jobDismissed=true;state.detailsOpen=false;refreshJobPanel();};
@@ -1441,7 +1457,10 @@
     let get,acct;try{get=makeClient(signal);acct=await account(get);guard(signal);}catch(e){clearAccountView();throw e;}
     if(job.account&&job.account!==acct){state.job=null;clearAccountView();throw new Error('계정이 변경되었습니다. 전체 목록을 다시 불러와 주세요.');}
     job.account=acct;useAccount(acct);state.job=job;renderJob();
-    const archiveContext={folders:new Set()};
+    const archiveContext={folders:new Set(),onProgress(progress){
+      job.imageProgress=progress;
+      refreshJobPanel();
+    }};
     if(job.opts.archive)for(const row of job.rows)if(row.status==='ready'&&row.files?.length){
       archiveContext.folders.add(row.files[0].name.split('/')[0].toLocaleLowerCase('ko-KR'));
     }
@@ -1476,7 +1495,13 @@
         const extras=await optionalExtras(get,detail,actual.id,job.opts,catalog,signal);
         row.profileMissing=extras.profileMissing;row.memoryWarning=extras.memoryWarning;
         setStatus(actual.title+' · '+(job.opts.archive?'HTML 소장본':job.opts.formats.map(f=>f.toUpperCase()).join(' / '))+' 생성 중');
-        const result=await buildFiles(actual,detail,thread,job.opts,number,job.now,extras.profile,extras.memories,signal,range,archiveContext);
+        let result;
+        try{
+          result=await buildFiles(actual,detail,thread,job.opts,number,job.now,extras.profile,extras.memories,signal,range,archiveContext);
+        }finally{
+          job.imageProgress=null;
+          refreshJobPanel();
+        }
         guard(signal);row.files=result.files;row.status='ready';row.imageFailures=result.imageFailures||0;
         row.backup={count:result.count,sourceTime:actual.sourceTime||row.room.sourceTime||0,checkpoint};row.fileCount=result.files.length;
         if(job.delivery==='individual'){

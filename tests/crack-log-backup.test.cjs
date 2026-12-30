@@ -54,3 +54,20 @@ test('failed or cancelled writes abort without committing',async()=>{
     assert.equal(closed,false);
   }
 });
+for(const archive of [true,false]){
+  test('image progress counts unique URLs and failures, archive='+archive,async()=>{
+    const events=[];
+    const opts={...DEFAULT,formats:['html'],archive,imageMarkdown:false,imageUrls:false};
+    const context={
+      onProgress:event=>events.push(event),
+      fetchImage:async url=>url===b?{error:'HTTP 404'}:{data:new Blob(['abc'],{type:'image/png'}),extension:'png'}
+    };
+    await buildFiles({}, {title:'방'},[...raw,{...raw[0],no:2}],opts,1,new Date(),null,null,undefined,null,context);
+    assert.deepEqual(events.map(e=>e.done),[0,1,2,3]);
+    assert.ok(events.every(e=>e.total===3));
+    assert.equal(events.at(-1).failed,1);
+    events.length=0;
+    await buildFiles({}, {title:'방'},[],opts,1,new Date(),null,null,undefined,null,context);
+    assert.deepEqual(events,[]);
+  });
+}
